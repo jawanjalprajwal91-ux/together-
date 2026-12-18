@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.AssetFileDescriptor;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
@@ -32,6 +33,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import androidx.activity.result.ActivityResult;
@@ -54,6 +56,7 @@ import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.IVLCVout;
 
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Embedded LibVLC TextureView player plugin for TOGETHER Android APK.
@@ -83,6 +86,10 @@ public class TogetherLibVlcPlugin extends Plugin {
     private Button micPillBtn;
     private Button micOffBtn;
     private Button chatPillBtn;
+    private SeekBar timelineSeekBar;
+    private TextView timeCurrentLabel;
+    private TextView timeTotalLabel;
+    private boolean isSeekingTimeline = false;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean isFullscreen = false;
@@ -112,7 +119,7 @@ public class TogetherLibVlcPlugin extends Plugin {
     private long lastTimeEmitMs = 0L;
 
     private final Runnable hideOverlayTask = () -> {
-        if (!isFullscreen || chatPopupOpen) return;
+        if (!isFullscreen || chatPopupOpen || isSeekingTimeline) return;
         if (chatInput != null && chatInput.hasFocus()) return;
         if (bottomOverlayBar != null) bottomOverlayBar.setVisibility(View.GONE);
         if (topRightPills != null) topRightPills.setVisibility(View.GONE);
@@ -182,8 +189,8 @@ public class TogetherLibVlcPlugin extends Plugin {
         uiHandler.removeCallbacks(hideOverlayTask);
         if (bottomOverlayBar != null) bottomOverlayBar.setVisibility(View.VISIBLE);
         if (topRightPills != null) topRightPills.setVisibility(View.VISIBLE);
-        if (isFullscreen && !chatPopupOpen) {
-            uiHandler.postDelayed(hideOverlayTask, 5000L);
+        if (isFullscreen && !chatPopupOpen && !isSeekingTimeline) {
+            uiHandler.postDelayed(hideOverlayTask, 4500L);
         }
     }
 
@@ -566,13 +573,88 @@ public class TogetherLibVlcPlugin extends Plugin {
         chatPopupLp.setMargins(0, dp(54), dp(16), 0);
         videoContainer.addView(chatPopupCard, chatPopupLp);
 
-        // Bottom Fullscreen Playback Deck
+        // Bottom Fullscreen Playback Deck (Timeline Scrubber + Controls)
         bottomOverlayBar = new LinearLayout(getContext());
-        bottomOverlayBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomOverlayBar.setGravity(Gravity.CENTER_VERTICAL);
-        bottomOverlayBar.setPadding(dp(10), dp(7), dp(10), dp(7));
-        bottomOverlayBar.setBackground(roundedBg(Color.parseColor("#CC140A26"), 22, Color.parseColor("#55EC4899")));
+        bottomOverlayBar.setOrientation(LinearLayout.VERTICAL);
+        bottomOverlayBar.setGravity(Gravity.CENTER_HORIZONTAL);
+        bottomOverlayBar.setPadding(dp(14), dp(10), dp(14), dp(10));
+        bottomOverlayBar.setBackground(roundedBg(Color.parseColor("#CC140A26"), 20, Color.parseColor("#55EC4899")));
+        bottomOverlayBar.setClickable(true);
         bottomOverlayBar.setVisibility(View.GONE);
+
+        // Timeline row: current time + SeekBar + total duration
+        LinearLayout timelineRow = new LinearLayout(getContext());
+        timelineRow.setOrientation(LinearLayout.HORIZONTAL);
+        timelineRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams timelineRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        timelineRowLp.setMargins(0, 0, 0, dp(6));
+
+        timeCurrentLabel = new TextView(getContext());
+        timeCurrentLabel.setText("00:00");
+        timeCurrentLabel.setTextColor(Color.WHITE);
+        timeCurrentLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        timeCurrentLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+
+        timeTotalLabel = new TextView(getContext());
+        timeTotalLabel.setText("00:00");
+        timeTotalLabel.setTextColor(Color.parseColor("#CBD5E1"));
+        timeTotalLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        timeTotalLabel.setTypeface(Typeface.MONOSPACE);
+
+        timelineSeekBar = new SeekBar(getContext());
+        timelineSeekBar.setMax(1000);
+        timelineSeekBar.setProgress(0);
+        timelineSeekBar.setProgressTintList(ColorStateList.valueOf(Color.parseColor("#EC4899")));
+        timelineSeekBar.setThumbTintList(ColorStateList.valueOf(Color.parseColor("#F9A8D4")));
+        timelineSeekBar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.parseColor("#44FFFFFF")));
+        timelineSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser || mediaPlayer == null) return;
+                long dur = Math.max(0L, mediaPlayer.getLength());
+                long targetMs = Math.round((progress / 1000.0) * dur);
+                if (timeCurrentLabel != null) {
+                    timeCurrentLabel.setText(formatClockMs(targetMs));
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                isSeekingTimeline = true;
+                uiHandler.removeCallbacks(hideOverlayTask);
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                isSeekingTimeline = false;
+                if (mediaPlayer != null) {
+                    long dur = Math.max(0L, mediaPlayer.getLength());
+                    long targetMs = Math.round((seekBar.getProgress() / 1000.0) * dur);
+                    mediaPlayer.setTime(targetMs);
+                    emitState(mediaPlayer.isPlaying() ? "playing" : "paused");
+                }
+                showOverlayTemporarily();
+            }
+        });
+
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+            0,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            1.0f
+        );
+        seekLp.setMargins(dp(8), 0, dp(8), 0);
+        timelineRow.addView(timeCurrentLabel);
+        timelineRow.addView(timelineSeekBar, seekLp);
+        timelineRow.addView(timeTotalLabel);
+        bottomOverlayBar.addView(timelineRow, timelineRowLp);
+
+        // Controls row
+        LinearLayout controlsRow = new LinearLayout(getContext());
+        controlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        controlsRow.setGravity(Gravity.CENTER);
 
         Button backBtn = makePillButton("-10s", Color.parseColor("#33FFFFFF"), 0);
         backBtn.setOnClickListener(v -> {
@@ -603,17 +685,18 @@ public class TogetherLibVlcPlugin extends Plugin {
         Button exitBtn = makePillButton("Exit", Color.parseColor("#AA6B21A8"), 0);
         exitBtn.setOnClickListener(v -> applyFullscreenUi(false));
 
-        bottomOverlayBar.addView(backBtn);
-        bottomOverlayBar.addView(overlayPlayBtn);
-        bottomOverlayBar.addView(fwdBtn);
-        bottomOverlayBar.addView(exitBtn);
+        controlsRow.addView(backBtn);
+        controlsRow.addView(overlayPlayBtn);
+        controlsRow.addView(fwdBtn);
+        controlsRow.addView(exitBtn);
+        bottomOverlayBar.addView(controlsRow);
 
         FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
         );
-        overlayLp.setMargins(0, 0, 0, dp(16));
+        overlayLp.setMargins(dp(20), 0, dp(20), dp(14));
         videoContainer.addView(bottomOverlayBar, overlayLp);
 
         View.OnClickListener toggleOverlay = v -> {
@@ -732,20 +815,41 @@ public class TogetherLibVlcPlugin extends Plugin {
         attachVout();
     }
 
+    private static String formatClockMs(long ms) {
+        long totalSec = Math.max(0L, ms / 1000L);
+        long hrs = totalSec / 3600L;
+        long mins = (totalSec % 3600L) / 60L;
+        long secs = totalSec % 60L;
+        if (hrs > 0L) {
+            return String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs);
+        }
+        return String.format(Locale.US, "%02d:%02d", mins, secs);
+    }
+
     private void emitState(String state) {
         if (mediaPlayer == null) return;
-        if (overlayPlayBtn != null && getActivity() != null) {
+        final long curMs = Math.max(0L, mediaPlayer.getTime());
+        final long durMs = Math.max(0L, mediaPlayer.getLength());
+        if (getActivity() != null) {
             final String label = "playing".equals(state) ? "Pause" : "Play";
             getActivity().runOnUiThread(() -> {
                 if (overlayPlayBtn != null) {
                     overlayPlayBtn.setText(label);
                 }
+                if (!isSeekingTimeline) {
+                    if (timeCurrentLabel != null) timeCurrentLabel.setText(formatClockMs(curMs));
+                    if (timeTotalLabel != null) timeTotalLabel.setText(formatClockMs(durMs));
+                    if (timelineSeekBar != null && durMs > 0L) {
+                        int progress = (int) Math.min(1000L, Math.max(0L, (curMs * 1000L) / durMs));
+                        timelineSeekBar.setProgress(progress);
+                    }
+                }
             });
         }
         JSObject payload = new JSObject();
         payload.put("state", state);
-        payload.put("positionSec", Math.max(0L, mediaPlayer.getTime()) / 1000.0);
-        payload.put("durationSec", Math.max(0L, mediaPlayer.getLength()) / 1000.0);
+        payload.put("positionSec", curMs / 1000.0);
+        payload.put("durationSec", durMs / 1000.0);
         notifyListeners("vlcState", payload);
     }
 
