@@ -3,11 +3,13 @@ services:
     name: together-app
     runtime: node
     plan: free
-    buildCommand: npm --prefix server install && npm --prefix client install && npm --prefix client run build
+    buildCommand: npm --prefix server install --omit=dev && npm --prefix client install --include=dev && npm --prefix client run build
     startCommand: npm --prefix server start
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: "24.13.1"
       - key: COOKIE_SECURE
         value: "true"
       - key: JWT_SECRET
