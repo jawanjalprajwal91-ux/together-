@@ -1,0 +1,17 @@
+{
+  "name": "TOGETHER",
+  "short_name": "TOGETHER",
+  "description": "Even miles apart, together on one screen. Private two-person cinema, voice, and chat.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07040f",
+  "theme_color": "#07040f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

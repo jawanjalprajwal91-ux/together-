@@ -1,0 +1,14 @@
+{
+  "name": "together-vlc-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Windows VLC Sync Companion for TOGETHER",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.8.1"
+  }
+}

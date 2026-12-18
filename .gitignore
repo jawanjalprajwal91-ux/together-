@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+.gradle/
+.env
+*.db
+*.db-wal
+*.db-shm
+*.apk
+*.aab
+*.keystore
+*.jks
+.DS_Store
+client/android/app/build/
+client/android/.gradle/
+client/android/build/

@@ -1,0 +1,16 @@
+{
+  "name": "together-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TOGETHER — Even miles apart, together on one screen.",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install && npm --prefix vlc-bridge install && npm --prefix desktop install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "start:desktop": "npm --prefix desktop start",
+    "vlc-bridge": "npm --prefix vlc-bridge start",
+    "test:all": "npm --prefix server test && npm --prefix vlc-bridge test"
+  }
+}

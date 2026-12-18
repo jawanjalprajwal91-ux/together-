@@ -1,0 +1,1002 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
+import type { Socket } from 'socket.io-client';
+import {
+  AlertTriangle,
+  BookmarkCheck,
+  Clock,
+  Film,
+  FolderOpen,
+  Globe,
+  Maximize2,
+  MessageCircleHeart,
+  Minimize2,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  ShieldCheck,
+  Sparkles,
+  Timer,
+  Tv,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { api } from '../api';
+import { ChatPanel } from './ChatPanel';
+import type { ChatMessage, MoviePlaybackState, MovieSourceType, RoomMember, User } from '../types';
+
+const SAMPLE_CC_URL = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+
+interface WatchRoomPanelProps {
+  user: User;
+  roomId: string;
+  partner?: RoomMember;
+  socket: Socket | null;
+  initialTitle?: string;
+  // Chat props so chat stays accessible right inside Watch Room
+  messages: ChatMessage[];
+  chatLoading: boolean;
+  partnerTyping: boolean;
+  unreadCount: number;
+  onSendMessage: (body: string, kind: 'text' | 'goodnight') => Promise<void>;
+  onTypingChange: (isTyping: boolean) => void;
+  onMarkChatRead: () => void;
+  onSavedToHistory: () => void;
+}
+
+function formatClock(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function WatchRoomPanel({
+  user,
+  roomId,
+  partner,
+  socket,
+  initialTitle = '',
+  messages,
+  chatLoading,
+  partnerTyping,
+  unreadCount,
+  onSendMessage,
+  onTypingChange,
+  onMarkChatRead,
+  onSavedToHistory,
+}: WatchRoomPanelProps) {
+  const [playback, setPlayback] = useState<MoviePlaybackState>({
+    roomId,
+    title: '',
+    sourceType: 'url',
+    mediaUrl: '',
+    status: 'idle',
+    positionSec: 0,
+    durationSec: 0,
+    playbackRate: 1,
+    updatedBy: null,
+    updatedAt: null,
+  });
+
+  const [sourceMode, setSourceMode] = useState<MovieSourceType>('url');
+  const [movieTitleInput, setMovieTitleInput] = useState(initialTitle);
+  const [movieUrlInput, setMovieUrlInput] = useState('');
+  const [watchPartyMins, setWatchPartyMins] = useState('120');
+  const [localObjectUrl, setLocalObjectUrl] = useState<string | null>(null);
+  const [localFileName, setLocalFileName] = useState<string>('');
+  const [localPos, setLocalPos] = useState(0);
+  const [localDuration, setLocalDuration] = useState(0);
+  const [videoVolume, setVideoVolume] = useState(0.9);
+  const [videoMuted, setVideoMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSideChat, setShowSideChat] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [partnerProgress, setPartnerProgress] = useState<{
+    positionSec: number;
+    status: 'playing' | 'paused';
+    timestamp: number;
+  } | null>(null);
+  const [countdownLeft, setCountdownLeft] = useState<number | null>(null);
+  const [savingHistory, setSavingHistory] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const suppressLocalUntilRef = useRef(0);
+  const seqRef = useRef(0);
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
+
+  useEffect(() => {
+    if (initialTitle) {
+      setMovieTitleInput(initialTitle);
+    }
+  }, [initialTitle]);
+
+  // Revoke local blob URL on unmount or change
+  useEffect(() => {
+    return () => {
+      if (localObjectUrl) {
+        URL.revokeObjectURL(localObjectUrl);
+      }
+    };
+  }, [localObjectUrl]);
+
+  // Fetch initial movie room state
+  useEffect(() => {
+    let active = true;
+    api
+      .getMovieState()
+      .then(({ playback: initial }) => {
+        if (!active) return;
+        setPlayback(initial);
+        if (initial.title) setMovieTitleInput(initial.title);
+        if (initial.sourceType === 'url' || initial.sourceType === 'local' || initial.sourceType === 'watchparty') {
+          setSourceMode(initial.sourceType);
+        }
+        if (initial.mediaUrl) setMovieUrlInput(initial.mediaUrl);
+        setLocalPos(initial.positionSec || 0);
+        setLocalDuration(initial.durationSec || 0);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [roomId]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Apply incoming synchronized playback state to HTML5 <video> safely without triggering bounce loops
+  const applyRemoteToVideo = useCallback(
+    (next: MoviePlaybackState, serverTimestamp?: number) => {
+      const video = videoRef.current;
+      let targetPos = next.positionSec || 0;
+      if (next.status === 'playing' && serverTimestamp) {
+        const latencySec = Math.max(0, Math.min(2.5, (Date.now() - serverTimestamp) / 1000));
+        targetPos += latencySec;
+      }
+
+      setLocalPos(targetPos);
+      if (next.durationSec > 0) setLocalDuration(next.durationSec);
+
+      if (!video || next.sourceType === 'watchparty') return;
+
+      suppressLocalUntilRef.current = Date.now() + 800;
+
+      if (Math.abs(video.currentTime - targetPos) > 0.9) {
+        try {
+          video.currentTime = targetPos;
+        } catch {
+          // Video metadata may not be loaded yet
+        }
+      }
+
+      if (next.status === 'playing' && video.paused) {
+        void video.play().catch(() => {
+          setSyncNotice('Browser paused autoplay—click Play once to sync audio/video.');
+        });
+      } else if (next.status !== 'playing' && !video.paused) {
+        video.pause();
+      }
+    },
+    []
+  );
+
+  // Socket listeners for Movie Room
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleMovieState = (payload: {
+      playback: MoviePlaybackState;
+      originUserId: string;
+      serverTimestamp: number;
+    }) => {
+      setPlayback(payload.playback);
+      setVideoError(null);
+      if (payload.playback.title) setMovieTitleInput(payload.playback.title);
+      if (payload.playback.sourceType === 'url' && payload.playback.mediaUrl) {
+        setSourceMode('url');
+        setMovieUrlInput(payload.playback.mediaUrl);
+      } else if (payload.playback.sourceType === 'local') {
+        setSourceMode('local');
+      } else if (payload.playback.sourceType === 'watchparty') {
+        setSourceMode('watchparty');
+      }
+      applyRemoteToVideo(payload.playback, payload.serverTimestamp);
+    };
+
+    const handleMovieControl = (payload: {
+      playback: MoviePlaybackState;
+      action: string;
+      originUserId: string;
+      serverTimestamp: number;
+    }) => {
+      setPlayback(payload.playback);
+      if (payload.originUserId !== user.id || payload.action === 'resync') {
+        applyRemoteToVideo(payload.playback, payload.serverTimestamp);
+      }
+    };
+
+    const handlePartnerProgress = (payload: {
+      userId: string;
+      positionSec: number;
+      durationSec: number;
+      status: 'playing' | 'paused';
+      timestamp: number;
+    }) => {
+      if (payload.userId !== user.id) {
+        setPartnerProgress({
+          positionSec: payload.positionSec,
+          status: payload.status,
+          timestamp: payload.timestamp,
+        });
+      }
+    };
+
+    const handleCountdown = (payload: { startAtMs: number; seconds: number }) => {
+      const tick = () => {
+        const remaining = Math.ceil((payload.startAtMs - Date.now()) / 1000);
+        if (remaining <= 0) {
+          setCountdownLeft(null);
+          // Start playback cleanly when countdown finishes
+          if (videoRef.current && playbackRef.current.sourceType !== 'watchparty') {
+            suppressLocalUntilRef.current = Date.now() + 800;
+            void videoRef.current.play().catch(() => undefined);
+          }
+          setPlayback((prev) => ({ ...prev, status: 'playing' }));
+          return false;
+        }
+        setCountdownLeft(remaining);
+        return true;
+      };
+      if (tick()) {
+        const interval = window.setInterval(() => {
+          if (!tick()) {
+            window.clearInterval(interval);
+          }
+        }, 200);
+      }
+    };
+
+    socket.on('movie:state', handleMovieState);
+    socket.on('movie:control', handleMovieControl);
+    socket.on('movie:partner_progress', handlePartnerProgress);
+    socket.on('movie:countdown', handleCountdown);
+
+    return () => {
+      socket.off('movie:state', handleMovieState);
+      socket.off('movie:control', handleMovieControl);
+      socket.off('movie:partner_progress', handlePartnerProgress);
+      socket.off('movie:countdown', handleCountdown);
+    };
+  }, [socket, user.id, applyRemoteToVideo]);
+
+  // Keep mobile screen awake while watching a movie
+  useEffect(() => {
+    if (playback.status !== 'playing') return;
+    let wakeSentinel: { release: () => Promise<void> } | null = null;
+    let canceled = false;
+
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    nav.wakeLock
+      ?.request('screen')
+      .then((sentinel) => {
+        if (canceled) {
+          void sentinel.release().catch(() => undefined);
+        } else {
+          wakeSentinel = sentinel;
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      canceled = true;
+      void wakeSentinel?.release().catch(() => undefined);
+    };
+  }, [playback.status]);
+
+  // Watch-party software clock progression when sourceType === 'watchparty' and playing
+  useEffect(() => {
+    if (playback.sourceType !== 'watchparty' || playback.status !== 'playing') return;
+    const id = window.setInterval(() => {
+      setLocalPos((prev) => {
+        const dur = playback.durationSec || Number(watchPartyMins) * 60 || 7200;
+        return Math.min(dur, prev + 1);
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [playback.sourceType, playback.status, playback.durationSec, watchPartyMins]);
+
+  // Heartbeat every 3s while playing so partner sees live sync & drift
+  useEffect(() => {
+    if (!socket?.connected || playback.status !== 'playing') return;
+    const id = window.setInterval(() => {
+      const pos =
+        playback.sourceType === 'watchparty'
+          ? localPos
+          : videoRef.current?.currentTime ?? localPos;
+      const dur =
+        playback.sourceType === 'watchparty'
+          ? playback.durationSec
+          : videoRef.current?.duration || localDuration;
+      socket.emit('movie:heartbeat', {
+        positionSec: pos,
+        durationSec: dur,
+        status: 'playing',
+      });
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [socket, playback.status, playback.sourceType, playback.durationSec, localPos, localDuration]);
+
+  const emitControl = useCallback(
+    (action: 'play' | 'pause' | 'seek' | 'resync', positionSec: number) => {
+      if (!socket?.connected) return;
+      seqRef.current += 1;
+      const dur =
+        playbackRef.current.sourceType === 'watchparty'
+          ? playbackRef.current.durationSec
+          : videoRef.current?.duration || localDuration;
+      socket.emit('movie:control', {
+        action,
+        positionSec,
+        durationSec: Number.isFinite(dur) ? dur : 0,
+        seq: seqRef.current,
+        clientSentAt: Date.now(),
+      });
+    },
+    [socket, localDuration]
+  );
+
+  function handleLoadMovieUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (!socket?.connected) return;
+    setVideoError(null);
+    setSyncNotice(null);
+    socket.emit(
+      'movie:load',
+      {
+        title: movieTitleInput.trim() || 'Shared Movie',
+        sourceType: 'url',
+        mediaUrl: movieUrlInput.trim(),
+        durationSec: 0,
+      },
+      (ack?: { ok: boolean; error?: string }) => {
+        if (!ack?.ok) {
+          setVideoError(ack?.error || 'Could not load video URL.');
+        }
+      }
+    );
+  }
+
+  function handlePickLocalFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (localObjectUrl) {
+      URL.revokeObjectURL(localObjectUrl);
+    }
+    const blobUrl = URL.createObjectURL(file);
+    setLocalObjectUrl(blobUrl);
+    setLocalFileName(file.name);
+    setVideoError(null);
+
+    const cleanTitle = movieTitleInput.trim() || file.name.replace(/\.[^.]+$/, '');
+    setMovieTitleInput(cleanTitle);
+
+    socket?.emit('movie:load', {
+      title: cleanTitle,
+      sourceType: 'local',
+      mediaUrl: '',
+      durationSec: 0,
+    });
+  }
+
+  function handleStartWatchParty(e: React.FormEvent) {
+    e.preventDefault();
+    const mins = Math.max(1, Number(watchPartyMins) || 90);
+    setVideoError(null);
+    socket?.emit('movie:load', {
+      title: movieTitleInput.trim() || 'Streaming Watch-Party',
+      sourceType: 'watchparty',
+      mediaUrl: '',
+      durationSec: mins * 60,
+    });
+  }
+
+  function handlePlayPauseToggle() {
+    const video = videoRef.current;
+    const isPlaying = playback.status === 'playing';
+    const currentPos =
+      playback.sourceType === 'watchparty' ? localPos : video?.currentTime ?? localPos;
+
+    if (playback.sourceType !== 'watchparty' && video) {
+      suppressLocalUntilRef.current = Date.now() + 800;
+      if (isPlaying) {
+        video.pause();
+      } else {
+        void video.play().catch(() => undefined);
+      }
+    }
+    emitControl(isPlaying ? 'pause' : 'play', currentPos);
+  }
+
+  function handleSeekBy(deltaSec: number) {
+    const dur =
+      playback.sourceType === 'watchparty'
+        ? playback.durationSec || Number(watchPartyMins) * 60
+        : videoRef.current?.duration || localDuration || 0;
+    const base = playback.sourceType === 'watchparty' ? localPos : videoRef.current?.currentTime ?? localPos;
+    const target = Math.max(0, dur > 0 ? Math.min(dur, base + deltaSec) : base + deltaSec);
+    if (playback.sourceType !== 'watchparty' && videoRef.current) {
+      suppressLocalUntilRef.current = Date.now() + 800;
+      videoRef.current.currentTime = target;
+    }
+    setLocalPos(target);
+    emitControl('seek', target);
+  }
+
+  function handleScrub(targetSec: number) {
+    if (playback.sourceType !== 'watchparty' && videoRef.current) {
+      suppressLocalUntilRef.current = Date.now() + 800;
+      videoRef.current.currentTime = targetSec;
+    }
+    setLocalPos(targetSec);
+    emitControl('seek', targetSec);
+  }
+
+  function handleManualResync() {
+    const currentPos =
+      playback.sourceType === 'watchparty' ? localPos : videoRef.current?.currentTime ?? localPos;
+    emitControl('resync', currentPos);
+    setSyncNotice('Resynchronized both screens.');
+    window.setTimeout(() => setSyncNotice(null), 2500);
+  }
+
+  function toggleFullscreen() {
+    if (!stageRef.current) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else {
+      void stageRef.current.requestFullscreen().catch(() => undefined);
+    }
+  }
+
+  async function handleSaveToHistory() {
+    if (!playback.title && !movieTitleInput.trim()) return;
+    setSavingHistory(true);
+    try {
+      await api.addMovieHistory({
+        title: playback.title || movieTitleInput.trim(),
+        sourceType: playback.sourceType,
+        durationSec: localDuration || playback.durationSec || 0,
+        rating: 5,
+        note: 'Watched together in Movie Room',
+      });
+      onSavedToHistory();
+      setSyncNotice('Saved to Shared Movie History!');
+      window.setTimeout(() => setSyncNotice(null), 2500);
+    } finally {
+      setSavingHistory(false);
+    }
+  }
+
+  const activeVideoSrc =
+    playback.sourceType === 'local'
+      ? localObjectUrl || undefined
+      : playback.sourceType === 'url'
+        ? playback.mediaUrl || undefined
+        : undefined;
+
+  const driftSec = useMemo(() => {
+    if (!partnerProgress) return null;
+    if (Date.now() - partnerProgress.timestamp > 8000) return null;
+    return Math.abs(localPos - partnerProgress.positionSec);
+  }, [partnerProgress, localPos]);
+
+  const effectiveDuration =
+    playback.sourceType === 'watchparty'
+      ? playback.durationSec || Number(watchPartyMins) * 60
+      : localDuration || playback.durationSec || 0;
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -8 }}
+      className="space-y-5"
+    >
+      {/* Source Selector Card */}
+      <section className="glass-panel rounded-3xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5 p-1 rounded-2xl bg-black/40 border border-white/10">
+            {[
+              { id: 'url' as const, label: 'Video URL', icon: Globe },
+              { id: 'local' as const, label: 'Your Video File', icon: FolderOpen },
+              { id: 'watchparty' as const, label: 'Streaming Watch-Party', icon: Tv },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const active = sourceMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSourceMode(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer ${
+                    active
+                      ? 'bg-gradient-to-r from-pink-500/80 to-purple-600/80 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {(playback.title || movieTitleInput.trim()) && (
+              <button
+                type="button"
+                disabled={savingHistory}
+                onClick={handleSaveToHistory}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-pink-200 transition cursor-pointer disabled:opacity-50"
+              >
+                <BookmarkCheck className="h-3.5 w-3.5" />
+                {savingHistory ? 'Saving...' : 'Log to History'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showSideChat;
+                setShowSideChat(next);
+                if (next) onMarkChatRead();
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition cursor-pointer ${
+                showSideChat
+                  ? 'bg-pink-500/20 border-pink-400/40 text-pink-100'
+                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+              }`}
+            >
+              <MessageCircleHeart className="h-3.5 w-3.5 text-pink-300" />
+              Chat {unreadCount > 0 ? `(${unreadCount})` : ''}
+            </button>
+          </div>
+        </div>
+
+        {sourceMode === 'url' && (
+          <form onSubmit={handleLoadMovieUrl} className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+            <input
+              type="text"
+              value={movieTitleInput}
+              onChange={(e) => setMovieTitleInput(e.target.value)}
+              placeholder="Movie title"
+              className="md:col-span-3 rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-pink-400/70"
+            />
+            <input
+              type="url"
+              required
+              value={movieUrlInput}
+              onChange={(e) => setMovieUrlInput(e.target.value)}
+              placeholder="Direct public-domain / MP4 / WebM URL (https://...)"
+              className="md:col-span-6 rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/70"
+            />
+            <div className="md:col-span-3 flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
+              >
+                Load for Both
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMovieTitleInput('Big Buck Bunny (Open Movie)');
+                  setMovieUrlInput(SAMPLE_CC_URL);
+                  socket?.emit('movie:load', {
+                    title: 'Big Buck Bunny (Open Movie)',
+                    sourceType: 'url',
+                    mediaUrl: SAMPLE_CC_URL,
+                  });
+                }}
+                className="px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-sky-200 cursor-pointer shrink-0"
+                title="Load Creative Commons sample video"
+              >
+                Sample
+              </button>
+            </div>
+          </form>
+        )}
+
+        {sourceMode === 'local' && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-white/[0.03] border border-white/10 p-3.5">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-white">
+                Play your own local video file (never uploaded)
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Both of you choose the same MP4/WebM file on your own devices; TOGETHER syncs Play,
+                Pause, and Seek timestamps securely.
+              </p>
+              {localFileName && (
+                <p className="text-[11px] text-emerald-300 font-medium">
+                  Selected on this device: {localFileName}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*"
+                onChange={handlePickLocalFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
+              >
+                <FolderOpen className="h-4 w-4" />
+                Choose Video File
+              </button>
+            </div>
+          </div>
+        )}
+
+        {sourceMode === 'watchparty' && (
+          <form
+            onSubmit={handleStartWatchParty}
+            className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5 space-y-3"
+          >
+            <div className="flex items-start gap-2 text-xs text-slate-300">
+              <ShieldCheck className="h-4 w-4 text-sky-300 shrink-0 mt-0.5" />
+              <span>
+                <strong>DRM-Safe Watch-Party:</strong> For protected streaming apps (Netflix, Prime,
+                etc.), we never bypass DRM. Use this shared timer + 3-2-1 countdown to hit Play at
+                the exact same second.
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <input
+                type="text"
+                value={movieTitleInput}
+                onChange={(e) => setMovieTitleInput(e.target.value)}
+                placeholder="Show or Movie Title"
+                className="sm:col-span-6 rounded-xl bg-white/5 border border-white/10 px-3.5 py-2 text-xs text-white"
+              />
+              <input
+                type="number"
+                min={1}
+                max={600}
+                value={watchPartyMins}
+                onChange={(e) => setWatchPartyMins(e.target.value)}
+                placeholder="Minutes"
+                className="sm:col-span-3 rounded-xl bg-white/5 border border-white/10 px-3.5 py-2 text-xs text-white"
+              />
+              <button
+                type="submit"
+                className="sm:col-span-3 py-2 px-3 rounded-xl bg-gradient-to-r from-pink-500 to-sky-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                Set Watch-Party
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      {/* Main Cinema Stage + Optional Side Chat */}
+      <div className={`grid gap-5 ${showSideChat ? 'lg:grid-cols-12' : 'grid-cols-1'}`}>
+        <div
+          ref={stageRef}
+          className={`${showSideChat ? 'lg:col-span-7' : ''} glass-panel rounded-3xl overflow-hidden flex flex-col`}
+        >
+          {/* Cinema Top Info Strip */}
+          <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 bg-black/30">
+            <div className="flex items-center gap-2 min-w-0">
+              <Film className="h-4 w-4 text-pink-300 shrink-0" />
+              <span className="text-xs sm:text-sm font-bold text-white truncate">
+                {playback.title || 'No movie loaded yet'}
+              </span>
+              <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-white/10 text-slate-300">
+                {playback.status}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {partner ? (
+                <span className="text-slate-300">
+                  {partner.isOnline
+                    ? partnerProgress && Date.now() - partnerProgress.timestamp < 8000
+                      ? `${partner.name}: ${formatClock(partnerProgress.positionSec)}`
+                      : `${partner.name} connected`
+                    : `${partner.name} offline`}
+                </span>
+              ) : (
+                <span className="text-slate-400">Waiting for partner</span>
+              )}
+
+              {driftSec !== null && (
+                <span
+                  className={`px-2 py-0.5 rounded-full font-medium ${
+                    driftSec <= 1.2
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/25'
+                      : 'bg-amber-500/15 text-amber-200 border border-amber-400/25'
+                  }`}
+                >
+                  {driftSec <= 1.2 ? 'In Sync' : `${driftSec.toFixed(1)}s drift`}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Video Screen / Watch-Party Clock */}
+          <div className="relative bg-black aspect-video flex items-center justify-center">
+            {countdownLeft !== null && (
+              <div className="absolute inset-0 z-20 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center">
+                <span className="text-xs uppercase tracking-widest text-pink-300 mb-2">
+                  Press Play Together In
+                </span>
+                <span className="text-6xl font-extrabold text-white animate-pulse">
+                  {countdownLeft}
+                </span>
+              </div>
+            )}
+
+            {playback.sourceType === 'watchparty' ? (
+              <div className="text-center p-6 space-y-4">
+                <div className="mx-auto h-16 w-16 rounded-2xl bg-gradient-to-br from-pink-500/20 to-sky-500/20 border border-white/10 flex items-center justify-center">
+                  <Timer className="h-8 w-8 text-sky-300" />
+                </div>
+                <div>
+                  <p className="text-xs uppercase tracking-widest text-pink-300 font-semibold">
+                    Synchronized Watch-Party Clock
+                  </p>
+                  <p className="text-4xl sm:text-5xl font-mono font-extrabold text-white mt-2">
+                    {formatClock(localPos)}
+                  </p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    of {formatClock(effectiveDuration)} · {playback.title || 'External Stream'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => socket?.emit('movie:countdown', { seconds: 3 })}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Start 3-2-1 Synced Countdown
+                </button>
+              </div>
+            ) : activeVideoSrc ? (
+              <video
+                ref={videoRef}
+                src={activeVideoSrc}
+                playsInline
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  setLocalDuration(v.duration || 0);
+                  v.volume = videoVolume;
+                  v.muted = videoMuted;
+                  if (playback.positionSec > 1) {
+                    v.currentTime = playback.positionSec;
+                  }
+                }}
+                onTimeUpdate={(e) => {
+                  setLocalPos(e.currentTarget.currentTime);
+                }}
+                onPlay={(e) => {
+                  if (Date.now() < suppressLocalUntilRef.current) return;
+                  emitControl('play', e.currentTarget.currentTime);
+                }}
+                onPause={(e) => {
+                  if (Date.now() < suppressLocalUntilRef.current) return;
+                  emitControl('pause', e.currentTarget.currentTime);
+                }}
+                onSeeked={(e) => {
+                  if (Date.now() < suppressLocalUntilRef.current) return;
+                  emitControl('seek', e.currentTarget.currentTime);
+                }}
+                onError={(e) => {
+                  const code = e.currentTarget.error?.code;
+                  if (code === 4) {
+                    setVideoError(
+                      'This video format/codec is not supported by your browser (for example MKV/HEVC). Use MP4/WebM here or use Phase 5 VLC Sync Mode.'
+                    );
+                  } else {
+                    setVideoError(
+                      'Unable to load video stream. Check that the URL allows direct playback or select a local MP4/WebM file.'
+                    );
+                  }
+                }}
+                className="w-full h-full object-contain"
+              />
+            ) : (
+              <div className="text-center p-6 max-w-md space-y-2">
+                <Film className="h-10 w-10 text-pink-300/60 mx-auto" />
+                <p className="text-sm font-semibold text-white">
+                  {playback.sourceType === 'local'
+                    ? `Partner loaded "${playback.title || 'Local Movie'}" — choose your matching local file above`
+                    : 'Choose a video URL, local video file, or Watch-Party clock above'}
+                </p>
+                <p className="text-xs text-slate-400">
+                  Tip: Click <strong>Sample</strong> above to test instant playback sync with an open-license film.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {videoError && (
+            <div className="px-4 py-2.5 bg-rose-500/15 border-t border-rose-400/25 flex items-start gap-2 text-xs text-rose-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{videoError}</span>
+            </div>
+          )}
+
+          {syncNotice && (
+            <div className="px-4 py-2 bg-sky-500/15 border-t border-sky-400/25 text-xs text-sky-200">
+              {syncNotice}
+            </div>
+          )}
+
+          {/* Custom Synced Control Deck */}
+          <div className="p-3.5 sm:p-4 bg-[#0b0618]/90 border-t border-white/10 space-y-3">
+            {/* Scrubber */}
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] font-mono text-slate-300 w-14 text-right">
+                {formatClock(localPos)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, effectiveDuration)}
+                step={0.5}
+                value={Math.min(localPos, Math.max(1, effectiveDuration))}
+                onChange={(e) => handleScrub(Number(e.target.value))}
+                className="flex-1 accent-pink-500 cursor-pointer"
+                aria-label="Seek video position"
+              />
+              <span className="text-[11px] font-mono text-slate-400 w-14">
+                {formatClock(effectiveDuration)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePlayPauseToggle}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
+                >
+                  {playback.status === 'playing' ? (
+                    <>
+                      <Pause className="h-3.5 w-3.5" /> Pause
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" /> Play
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSeekBy(-10)}
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                  title="Back 10 seconds"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSeekBy(10)}
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                  title="Forward 10 seconds"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualResync}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-xs font-medium text-sky-200 cursor-pointer"
+                  title="Push your timestamp to resync partner"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Resync
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {playback.sourceType !== 'watchparty' && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !videoMuted;
+                        setVideoMuted(next);
+                        if (videoRef.current) videoRef.current.muted = next;
+                      }}
+                      className="text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      {videoMuted || videoVolume === 0 ? (
+                        <VolumeX className="h-3.5 w-3.5 text-rose-300" />
+                      ) : (
+                        <Volume2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={videoMuted ? 0 : videoVolume}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setVideoVolume(v);
+                        setVideoMuted(v === 0);
+                        if (videoRef.current) {
+                          videoRef.current.volume = v;
+                          videoRef.current.muted = v === 0;
+                        }
+                      }}
+                      className="w-16 accent-sky-400 cursor-pointer"
+                      aria-label="Movie volume"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                  title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                >
+                  {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Docked Live Chat while watching */}
+        {showSideChat && (
+          <div className="lg:col-span-5">
+            <ChatPanel
+              user={user}
+              partner={partner}
+              messages={messages}
+              loading={chatLoading}
+              partnerTyping={partnerTyping}
+              onSendMessage={onSendMessage}
+              onTypingChange={onTypingChange}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Helpful time note */}
+      <div className="flex items-center gap-2 text-[11px] text-slate-400 px-1">
+        <Clock className="h-3.5 w-3.5 text-purple-300" />
+        <span>
+          Sync automatically ignores sub-second network jitter and pauses bounce echoes so both
+          players stay smooth.
+        </span>
+      </div>
+    </motion.div>
+  );
+}

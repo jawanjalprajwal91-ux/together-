@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at 18% 12%, rgba(236, 72, 153, 0.14), transparent 40%),
+      radial-gradient(circle at 84% 18%, rgba(139, 92, 246, 0.18), transparent 42%),
+      radial-gradient(circle at 52% 90%, rgba(56, 189, 248, 0.11), transparent 45%),
+      #070311;
+    color: #f8fafc;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  }
+}
+
+/* Romantic midnight-velvet glass surface */
+.glass-panel {
+  background: linear-gradient(155deg, rgba(31, 14, 52, 0.84), rgba(14, 7, 29, 0.92));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(244, 114, 182, 0.14);
+  box-shadow:
+    0 22px 60px -15px rgba(5, 2, 14, 0.82),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+
+.love-card {
+  background: linear-gradient(145deg, rgba(236, 72, 153, 0.14), rgba(139, 92, 246, 0.12), rgba(15, 7, 32, 0.92));
+  border: 1px solid rgba(244, 114, 182, 0.28);
+  box-shadow: 0 18px 45px -18px rgba(236, 72, 153, 0.35);
+}
+
+.glow-ring {
+  box-shadow: 0 0 0 1px rgba(244, 114, 182, 0.32), 0 0 36px -6px rgba(236, 72, 153, 0.34);
+}
+
+@keyframes heartbeat {
+  0%, 100% {
+    transform: scale(1);
+  }
+  18% {
+    transform: scale(1.18);
+  }
+  32% {
+    transform: scale(1);
+  }
+  48% {
+    transform: scale(1.12);
+  }
+}
+
+.heart-beat {
+  animation: heartbeat 2.4s ease-in-out infinite;
+}
+
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.float-slow {
+  animation: floatSlow 5s ease-in-out infinite;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(244, 114, 182, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 114, 182, 0.5);
+}
