@@ -305,7 +305,7 @@ public class TogetherLibVlcPlugin extends Plugin {
         } else {
             uiHandler.removeCallbacks(hideOverlayTask);
             setChatPopupVisible(false);
-            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController ctrl = activity.getWindow().getInsetsController();
                 if (ctrl != null) {

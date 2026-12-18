@@ -815,7 +815,7 @@ export function WatchRoomPanel({
       : localDuration || playback.durationSec || 0;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 min-w-0 w-full max-w-full">
       {/* Source Selector Card */}
       <section className="glass-panel rounded-3xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1043,7 +1043,7 @@ export function WatchRoomPanel({
           className={
             isFullscreen
               ? 'fixed inset-0 z-[100] bg-black flex flex-col justify-between overflow-hidden'
-              : `${showSideChat ? 'lg:col-span-7' : ''} glass-panel rounded-3xl overflow-hidden flex flex-col`
+              : `${showSideChat ? 'lg:col-span-7' : ''} min-w-0 w-full glass-panel rounded-3xl overflow-hidden flex flex-col`
           }
         >
           {/* Cinema Top Info Strip (hidden automatically in fullscreen when controls auto-fade) */}
@@ -1430,8 +1430,8 @@ export function WatchRoomPanel({
           {(!isFullscreen || fsControlsVisible) && (
           <div className="p-3.5 sm:p-4 bg-[#0b0618]/92 border-t border-white/10 space-y-3 z-20">
             {/* Scrubber */}
-            <div className="flex items-center gap-3">
-              <span className="text-[11px] font-mono text-slate-300 w-14 text-right">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] font-mono text-slate-300 w-12 shrink-0 text-right">
                 {formatClock(localPos)}
               </span>
               <input
@@ -1441,16 +1441,16 @@ export function WatchRoomPanel({
                 step={0.5}
                 value={Math.min(localPos, Math.max(1, effectiveDuration))}
                 onChange={(e) => handleScrub(Number(e.target.value))}
-                className="flex-1 accent-pink-500 cursor-pointer"
+                className="flex-1 min-w-0 accent-pink-500 cursor-pointer"
                 aria-label="Seek video position"
               />
-              <span className="text-[11px] font-mono text-slate-400 w-14">
+              <span className="text-[11px] font-mono text-slate-400 w-12 shrink-0">
                 {formatClock(effectiveDuration)}
               </span>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handlePlayPauseToggle}

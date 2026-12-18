@@ -1,13 +1,23 @@
 @import "tailwindcss";
 
 @layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body, #root {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+  }
+
   html, body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     background: radial-gradient(circle at 18% 12%, rgba(236, 72, 153, 0.16), transparent 45%),
       radial-gradient(circle at 84% 18%, rgba(147, 51, 234, 0.18), transparent 45%),
       #090314;
     color: #f8fafc;
-    overflow-x: hidden;
     -webkit-tap-highlight-color: transparent;
   }
 
