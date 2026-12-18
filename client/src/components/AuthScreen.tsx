@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { HeartHandshake, Lock, Sparkles, ArrowRight, Eye, EyeOff, Server } from 'lucide-react';
+import { Lock, Sparkles, ArrowRight, Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '../api';
 import { getServerBaseUrl, isCapacitorNative, setServerBaseUrl } from '../utils/serverConfig';
 import type { User } from '../types';
@@ -50,32 +50,30 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
   return (
     <div className="relative min-h-screen flex items-center justify-center p-4 sm:p-6 overflow-hidden">
-      {/* Ambient cinematic glows */}
-      <div className="pointer-events-none absolute -top-32 -left-32 h-96 w-96 rounded-full bg-purple-600/25 blur-[120px]" />
-      <div className="pointer-events-none absolute top-1/3 -right-24 h-80 w-80 rounded-full bg-pink-500/20 blur-[120px]" />
-      <div className="pointer-events-none absolute -bottom-32 left-1/3 h-96 w-96 rounded-full bg-sky-500/15 blur-[130px]" />
-
       <motion.div
-        initial={{ opacity: 0, y: 18 }}
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.45, ease: 'easeOut' }}
+        transition={{ duration: 0.22, ease: 'easeOut' }}
         className="w-full max-w-md love-card glow-ring rounded-3xl p-6 sm:p-8 relative z-10"
       >
         <div className="flex flex-col items-center text-center mb-7">
-          <div className="h-14 w-14 rounded-2xl bg-gradient-to-br from-pink-500 via-rose-500 to-purple-500 p-[1px] mb-4 shadow-lg shadow-pink-500/30 float-slow">
-            <div className="h-full w-full rounded-2xl bg-[#110622] flex items-center justify-center">
-              <HeartHandshake className="h-7 w-7 text-pink-300 heart-beat" />
-            </div>
-          </div>
+          <img
+            src="/icon.svg"
+            alt="TOGETHER couple logo"
+            className="h-16 w-16 rounded-2xl mb-4 shadow-lg shadow-pink-500/30 border border-pink-400/35"
+          />
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-500/15 border border-pink-400/25 text-[11px] font-medium tracking-widest uppercase text-pink-200 mb-3">
             <Sparkles className="h-3 w-3 text-pink-300" />
             Your Private World For Two ♥
           </div>
-          <h1 className="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-white via-pink-200 to-sky-200 bg-clip-text text-transparent">
+          <h1 className="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-white via-pink-200 to-purple-200 bg-clip-text text-transparent">
             TOGETHER
           </h1>
-          <p className="text-sm text-slate-300/80 mt-1.5">
+          <p className="text-sm text-slate-300/85 mt-1.5">
             Even miles apart, together on one screen.
+          </p>
+          <p className="text-[11px] font-medium text-pink-300/90 mt-1">
+            by Dc prajwal ♥
           </p>
         </div>
 

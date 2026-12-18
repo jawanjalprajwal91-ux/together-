@@ -1,20 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b0518" />
-      <stop offset="100%" stop-color="#1a0d36" />
-    </linearGradient>
+    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#2a0c4e" />
+      <stop offset="100%" stop-color="#0b0418" />
+    </radialGradient>
     <linearGradient id="heart" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ec4899" />
-      <stop offset="55%" stop-color="#a855f7" />
-      <stop offset="100%" stop-color="#38bdf8" />
+      <stop offset="0%" stop-color="#f472b6" />
+      <stop offset="55%" stop-color="#c084fc" />
+      <stop offset="100%" stop-color="#9333ea" />
     </linearGradient>
+    <clipPath id="heartClip">
+      <path d="M256 404s-142-90-142-192c0-52 40-92 92-92 28 0 50 18 50 18s22-18 50-18c52 0 92 40 92 92 0 102-142 192-142 192z" />
+    </clipPath>
   </defs>
-  <rect width="512" height="512" rx="120" fill="url(#bg)" />
+  <rect width="512" height="512" rx="116" fill="url(#bg)" />
   <path
-    d="M256 392s-126-80-126-170c0-46 36-82 82-82 26 0 44 14 44 14s18-14 44-14c46 0 82 36 82 82 0 90-126 170-126 170z"
+    d="M256 404s-142-90-142-192c0-52 40-92 92-92 28 0 50 18 50 18s22-18 50-18c52 0 92 40 92 92 0 102-142 192-142 192z"
     fill="url(#heart)"
   />
-  <circle cx="212" cy="222" r="14" fill="#ffffff" opacity="0.9" />
-  <circle cx="300" cy="222" r="14" fill="#ffffff" opacity="0.9" />
+  <g clip-path="url(#heartClip)">
+    <circle cx="204" cy="242" r="34" fill="#fff1f8" opacity="0.96" />
+    <path d="M138 358c0-42 30-74 66-74s66 32 66 74v48H138z" fill="#fff1f8" opacity="0.96" />
+    <circle cx="304" cy="252" r="32" fill="#e9d5ff" opacity="0.96" />
+    <path d="M242 364c0-40 28-70 62-70s62 30 62 70v42H242z" fill="#e9d5ff" opacity="0.96" />
+    <path d="M256 154l7 16 16 7-16 7-7 16-7-16-16-7 16-7z" fill="#ffffff" />
+  </g>
 </svg>

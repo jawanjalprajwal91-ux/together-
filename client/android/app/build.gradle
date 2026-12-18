@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "app.together.couple"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -30,10 +30,32 @@ android {
             universalApk true
         }
     }
+    signingConfigs {
+        release {
+            def ksPropsFile = rootProject.file("keystore.properties")
+            if (ksPropsFile.exists()) {
+                def ksProps = new Properties()
+                ksProps.load(new FileInputStream(ksPropsFile))
+                storeFile file(ksProps.getProperty("storeFile"))
+                storePassword ksProps.getProperty("storePassword")
+                keyAlias ksProps.getProperty("keyAlias")
+                keyPassword ksProps.getProperty("keyPassword")
+            } else if (System.getenv("TOGETHER_KEYSTORE_PATH")) {
+                storeFile file(System.getenv("TOGETHER_KEYSTORE_PATH"))
+                storePassword System.getenv("TOGETHER_KEYSTORE_PASS")
+                keyAlias System.getenv("TOGETHER_KEY_ALIAS")
+                keyPassword System.getenv("TOGETHER_KEY_PASS")
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true
+            shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null && signingConfigs.release.storeFile.exists()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }

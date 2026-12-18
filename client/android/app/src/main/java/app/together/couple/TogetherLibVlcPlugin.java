@@ -2,14 +2,24 @@ package app.together.couple;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
@@ -41,10 +51,128 @@ public class TogetherLibVlcPlugin extends Plugin {
     private VLCVideoLayout videoLayout;
     private FrameLayout videoContainer;
     private LinearLayout rootColumn;
+    private LinearLayout overlayControls;
+    private Button overlayPlayBtn;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private boolean isFullscreen = false;
+    private final Runnable hideOverlayTask = () -> {
+        if (overlayControls != null && isFullscreen) {
+            overlayControls.setVisibility(View.GONE);
+        }
+    };
     private ParcelFileDescriptor activePfd;
     private boolean layoutAttached = false;
-    private boolean isFullscreen = false;
     private long lastTimeEmitMs = 0L;
+
+    private int dp(int value) {
+        return Math.round(
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value,
+                getActivity().getResources().getDisplayMetrics()
+            )
+        );
+    }
+
+    private Button makeOverlayButton(String text, int bgColor) {
+        Button btn = new Button(getContext());
+        btn.setText(text);
+        btn.setTextColor(Color.WHITE);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btn.setAllCaps(false);
+        btn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        btn.setMinHeight(0);
+        btn.setMinimumHeight(0);
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(16));
+        btn.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(dp(5), 0, dp(5), 0);
+        btn.setLayoutParams(lp);
+        return btn;
+    }
+
+    private void showOverlayTemporarily() {
+        if (overlayControls == null) return;
+        uiHandler.removeCallbacks(hideOverlayTask);
+        overlayControls.setVisibility(View.VISIBLE);
+        if (isFullscreen) {
+            uiHandler.postDelayed(hideOverlayTask, 4000L);
+        }
+    }
+
+    private void seekRelativeMs(long deltaMs) {
+        if (mediaPlayer == null) return;
+        long nextMs = Math.max(0L, mediaPlayer.getTime() + deltaMs);
+        long len = mediaPlayer.getLength();
+        if (len > 0) nextMs = Math.min(len, nextMs);
+        mediaPlayer.setTime(nextMs);
+        emitState(mediaPlayer.isPlaying() ? "playing" : "paused");
+    }
+
+    private void applyFullscreenUi(boolean fullscreen) {
+        isFullscreen = fullscreen;
+        Activity activity = getActivity();
+        View webView = bridge.getWebView();
+        if (fullscreen) {
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = activity.getWindow().getInsetsController();
+                if (ctrl != null) {
+                    ctrl.hide(WindowInsets.Type.systemBars());
+                    ctrl.setSystemBarsBehavior(
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    );
+                }
+            } else {
+                activity.getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                );
+            }
+            webView.setVisibility(View.GONE);
+            videoContainer.setLayoutParams(
+                new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            );
+            showOverlayTemporarily();
+        } else {
+            uiHandler.removeCallbacks(hideOverlayTask);
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowInsetsController ctrl = activity.getWindow().getInsetsController();
+                if (ctrl != null) {
+                    ctrl.show(WindowInsets.Type.systemBars());
+                }
+            } else {
+                activity.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            }
+            webView.setVisibility(View.VISIBLE);
+            int width = Math.min(
+                activity.getResources().getDisplayMetrics().widthPixels,
+                activity.getResources().getDisplayMetrics().heightPixels
+            );
+            int videoHeight = (int) (width * 9.0f / 16.0f);
+            videoContainer.setLayoutParams(
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, videoHeight)
+            );
+            if (overlayControls != null) {
+                overlayControls.setVisibility(View.GONE);
+            }
+        }
+    }
 
     private void ensureNativeContainer() {
         if (layoutAttached) return;
@@ -72,6 +200,72 @@ public class TogetherLibVlcPlugin extends Plugin {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         );
+
+        overlayControls = new LinearLayout(getContext());
+        overlayControls.setOrientation(LinearLayout.HORIZONTAL);
+        overlayControls.setGravity(Gravity.CENTER_VERTICAL);
+        overlayControls.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable barBg = new GradientDrawable();
+        barBg.setColor(Color.parseColor("#CC140A26"));
+        barBg.setCornerRadius(dp(22));
+        barBg.setStroke(dp(1), Color.parseColor("#55EC4899"));
+        overlayControls.setBackground(barBg);
+        overlayControls.setVisibility(View.GONE);
+
+        Button backBtn = makeOverlayButton("-10s", Color.parseColor("#33FFFFFF"));
+        backBtn.setOnClickListener(v -> {
+            seekRelativeMs(-10000L);
+            showOverlayTemporarily();
+        });
+
+        overlayPlayBtn = makeOverlayButton("Pause", Color.parseColor("#FFEC4899"));
+        overlayPlayBtn.setOnClickListener(v -> {
+            if (mediaPlayer != null) {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.pause();
+                    setKeepScreenOn(false);
+                } else {
+                    mediaPlayer.play();
+                    setKeepScreenOn(true);
+                }
+            }
+            showOverlayTemporarily();
+        });
+
+        Button fwdBtn = makeOverlayButton("+10s", Color.parseColor("#33FFFFFF"));
+        fwdBtn.setOnClickListener(v -> {
+            seekRelativeMs(10000L);
+            showOverlayTemporarily();
+        });
+
+        Button exitBtn = makeOverlayButton("Exit Fullscreen", Color.parseColor("#AA6B21A8"));
+        exitBtn.setOnClickListener(v -> applyFullscreenUi(false));
+
+        overlayControls.addView(backBtn);
+        overlayControls.addView(overlayPlayBtn);
+        overlayControls.addView(fwdBtn);
+        overlayControls.addView(exitBtn);
+
+        FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+        );
+        overlayLp.setMargins(0, 0, 0, dp(22));
+        videoContainer.addView(overlayControls, overlayLp);
+
+        View.OnClickListener toggleOverlay = v -> {
+            if (isFullscreen) {
+                if (overlayControls.getVisibility() == View.VISIBLE) {
+                    uiHandler.removeCallbacks(hideOverlayTask);
+                    overlayControls.setVisibility(View.GONE);
+                } else {
+                    showOverlayTemporarily();
+                }
+            }
+        };
+        videoLayout.setOnClickListener(toggleOverlay);
+        videoContainer.setOnClickListener(toggleOverlay);
 
         int width = getActivity().getResources().getDisplayMetrics().widthPixels;
         int videoHeight = (int) (width * 9.0f / 16.0f);
@@ -118,6 +312,14 @@ public class TogetherLibVlcPlugin extends Plugin {
 
     private void emitState(String state) {
         if (mediaPlayer == null) return;
+        if (overlayPlayBtn != null && getActivity() != null) {
+            final String label = "playing".equals(state) ? "Pause" : "Play";
+            getActivity().runOnUiThread(() -> {
+                if (overlayPlayBtn != null) {
+                    overlayPlayBtn.setText(label);
+                }
+            });
+        }
         JSObject payload = new JSObject();
         payload.put("state", state);
         payload.put("positionSec", Math.max(0L, mediaPlayer.getTime()) / 1000.0);
@@ -242,24 +444,7 @@ public class TogetherLibVlcPlugin extends Plugin {
     public void toggleFullscreen(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             ensureNativeContainer();
-            isFullscreen = !isFullscreen;
-            View webView = bridge.getWebView();
-            if (isFullscreen) {
-                webView.setVisibility(View.GONE);
-                videoContainer.setLayoutParams(
-                    new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                );
-            } else {
-                webView.setVisibility(View.VISIBLE);
-                int width = getActivity().getResources().getDisplayMetrics().widthPixels;
-                int videoHeight = (int) (width * 9.0f / 16.0f);
-                videoContainer.setLayoutParams(
-                    new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, videoHeight)
-                );
-            }
+            applyFullscreenUi(!isFullscreen);
             JSObject res = new JSObject();
             res.put("fullscreen", isFullscreen);
             call.resolve(res);
@@ -269,6 +454,9 @@ public class TogetherLibVlcPlugin extends Plugin {
     @PluginMethod
     public void closePlayer(PluginCall call) {
         getActivity().runOnUiThread(() -> {
+            if (isFullscreen) {
+                applyFullscreenUi(false);
+            }
             if (mediaPlayer != null) {
                 mediaPlayer.stop();
             }
@@ -276,7 +464,6 @@ public class TogetherLibVlcPlugin extends Plugin {
                 videoContainer.setVisibility(View.GONE);
             }
             bridge.getWebView().setVisibility(View.VISIBLE);
-            isFullscreen = false;
             setKeepScreenOn(false);
             closePfd();
             call.resolve();

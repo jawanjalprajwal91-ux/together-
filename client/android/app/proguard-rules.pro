@@ -18,4 +18,14 @@
 
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Capacitor bridge, custom plugins, and LibVLC JNI/Java classes intact
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keep class app.together.couple.** { *; }
+-keepclassmembers class app.together.couple.** {
+    @com.getcapacitor.PluginMethod <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+}
+-keep class com.getcapacitor.** { *; }
+-keep class org.videolan.libvlc.** { *; }
+-dontwarn org.videolan.libvlc.**
+-dontwarn com.getcapacitor.**

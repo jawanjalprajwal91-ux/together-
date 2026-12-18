@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import type { Socket } from 'socket.io-client';
 import {
   AlertTriangle,
@@ -154,7 +153,16 @@ export function WatchRoomPanel({
 
   useEffect(() => {
     const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      const orient = screen.orientation as { unlock?: () => void } | undefined;
+      if (!active) {
+        try {
+          orient?.unlock?.();
+        } catch {
+          // ignore orientation unlock failure
+        }
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
@@ -467,12 +475,29 @@ export function WatchRoomPanel({
     window.setTimeout(() => setSyncNotice(null), 2500);
   }
 
-  function toggleFullscreen() {
-    if (!stageRef.current) return;
-    if (document.fullscreenElement) {
-      void document.exitFullscreen();
-    } else {
-      void stageRef.current.requestFullscreen().catch(() => undefined);
+  async function toggleFullscreen() {
+    const orient = screen.orientation as { lock?: (o: string) => Promise<void>; unlock?: () => void } | undefined;
+    if (isFullscreen) {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => undefined);
+      }
+      setIsFullscreen(false);
+      try {
+        orient?.unlock?.();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    setIsFullscreen(true);
+    if (stageRef.current?.requestFullscreen) {
+      await stageRef.current.requestFullscreen().catch(() => undefined);
+    }
+    try {
+      await orient?.lock?.('landscape');
+    } catch {
+      // Orientation lock optional on desktop / unsupported WebViews
     }
   }
 
@@ -514,12 +539,7 @@ export function WatchRoomPanel({
       : localDuration || playback.durationSec || 0;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      className="space-y-5"
-    >
+    <div className="space-y-5">
       {/* Source Selector Card */}
       <section className="glass-panel rounded-3xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -705,7 +725,11 @@ export function WatchRoomPanel({
       <div className={`grid gap-5 ${showSideChat ? 'lg:grid-cols-12' : 'grid-cols-1'}`}>
         <div
           ref={stageRef}
-          className={`${showSideChat ? 'lg:col-span-7' : ''} glass-panel rounded-3xl overflow-hidden flex flex-col`}
+          className={
+            isFullscreen
+              ? 'fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden'
+              : `${showSideChat ? 'lg:col-span-7' : ''} glass-panel rounded-3xl overflow-hidden flex flex-col`
+          }
         >
           {/* Cinema Top Info Strip */}
           <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 bg-black/30">
@@ -747,9 +771,13 @@ export function WatchRoomPanel({
           </div>
 
           {/* Video Screen / Watch-Party Clock */}
-          <div className="relative bg-black aspect-video flex items-center justify-center">
+          <div
+            className={`relative bg-black flex items-center justify-center ${
+              isFullscreen ? 'flex-1 min-h-0' : 'aspect-video'
+            }`}
+          >
             {countdownLeft !== null && (
-              <div className="absolute inset-0 z-20 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center">
+              <div className="absolute inset-0 z-20 bg-black/85 flex flex-col items-center justify-center">
                 <span className="text-xs uppercase tracking-widest text-pink-300 mb-2">
                   Press Play Together In
                 </span>
@@ -962,11 +990,19 @@ export function WatchRoomPanel({
 
                 <button
                   type="button"
-                  onClick={toggleFullscreen}
-                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 cursor-pointer"
+                  onClick={() => void toggleFullscreen()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-pink-500/80 to-purple-600/80 hover:brightness-110 text-xs font-semibold text-white cursor-pointer"
                   title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
                 >
-                  {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                  {isFullscreen ? (
+                    <>
+                      <Minimize2 className="h-3.5 w-3.5" /> Exit
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3.5 w-3.5" /> Fullscreen
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -997,6 +1033,6 @@ export function WatchRoomPanel({
           players stay smooth.
         </span>
       </div>
-    </motion.div>
+    </div>
   );
 }

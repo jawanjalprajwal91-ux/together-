@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import { CalendarHeart, KeyRound, LogOut, PlusCircle, ShieldCheck, Sparkles, Wifi } from 'lucide-react';
 import { api } from '../api';
 import type { PrivateRoom, User } from '../types';
@@ -56,26 +55,28 @@ export function RoomLobby({ user, onRoomReady, onLogout }: RoomLobbyProps) {
   }
 
   return (
-    <div className="relative min-h-screen px-4 py-8 sm:p-8 flex flex-col items-center justify-center overflow-hidden">
-      <div className="pointer-events-none absolute -top-24 left-1/4 h-96 w-96 rounded-full bg-purple-600/20 blur-[120px]" />
-      <div className="pointer-events-none absolute bottom-0 right-1/4 h-80 w-80 rounded-full bg-pink-500/20 blur-[120px]" />
+    <div className="relative min-h-screen px-4 py-8 sm:p-8 flex flex-col items-center justify-center overflow-hidden bg-[radial-gradient(ellipse_at_top,_rgba(168,85,247,0.18),_transparent_55%)]">
 
       <div className="w-full max-w-4xl relative z-10">
         {/* Top welcome bar */}
-        <div className="flex items-center justify-between gap-4 mb-8 glass-panel rounded-2xl px-5 py-4">
+        <div className="flex items-center justify-between gap-4 mb-6 glass-panel rounded-2xl px-4 sm:px-5 py-3.5">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div
-              className="h-11 w-11 rounded-2xl flex items-center justify-center text-xl shrink-0 shadow-inner"
-              style={{ backgroundColor: `${user.avatarColor}28`, border: `1px solid ${user.avatarColor}66` }}
-            >
-              {user.avatarEmoji}
-            </div>
+            <img
+              src="/icon.svg"
+              alt="TOGETHER couple icon"
+              className="h-11 w-11 rounded-2xl shrink-0 shadow-md shadow-pink-500/20"
+            />
             <div className="min-w-0">
-              <p className="text-xs uppercase tracking-widest text-pink-300/80 font-semibold">
-                TOGETHER
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs uppercase tracking-widest text-pink-300 font-bold">
+                  TOGETHER
+                </p>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-pink-500/15 border border-pink-400/25 text-pink-200 font-medium">
+                  by Dc prajwal ♥
+                </span>
+              </div>
               <h2 className="text-base sm:text-lg font-bold text-white truncate">
-                Welcome, {user.name}
+                Hi {user.name} {user.avatarEmoji}
               </h2>
             </div>
           </div>
@@ -90,17 +91,17 @@ export function RoomLobby({ user, onRoomReady, onLogout }: RoomLobbyProps) {
           </button>
         </div>
 
-        <div className="text-center mb-8">
+        <div className="text-center mb-7">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-400/25 text-xs text-sky-200 mb-3">
             <ShieldCheck className="h-3.5 w-3.5" />
-            Strictly 2 Authorized People Per Room
+            Just the 2 of You · Private Space
           </div>
           <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white">
-            Connect Your Private Space
+            Step Into Your Couple Room
           </h1>
-          <p className="text-sm text-slate-300/80 mt-2 max-w-xl mx-auto">
-            Create a private room and share the one-time invite code with your partner, or enter an
-            invite code they sent you.
+          <p className="text-sm text-slate-300/85 mt-2 max-w-xl mx-auto">
+            Create your private room in 1 tap and send the code to your partner — or paste the code
+            your partner sent you below.
           </p>
           {lanUrl && (
             <div className="mt-3 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/5 border border-white/10 text-xs text-slate-300">
@@ -118,10 +119,7 @@ export function RoomLobby({ user, onRoomReady, onLogout }: RoomLobbyProps) {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Create Private Room */}
-          <motion.form
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.05 }}
+          <form
             onSubmit={handleCreateRoom}
             className="glass-panel rounded-3xl p-6 sm:p-7 flex flex-col justify-between"
           >
@@ -172,13 +170,10 @@ export function RoomLobby({ user, onRoomReady, onLogout }: RoomLobbyProps) {
             >
               {busyAction === 'create' ? 'Creating Room...' : 'Create Room & Get Invite Code'}
             </button>
-          </motion.form>
+          </form>
 
           {/* Join Private Room */}
-          <motion.form
-            initial={{ opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.12 }}
+          <form
             onSubmit={handleJoinRoom}
             className="glass-panel rounded-3xl p-6 sm:p-7 flex flex-col justify-between"
           >
@@ -227,7 +222,7 @@ export function RoomLobby({ user, onRoomReady, onLogout }: RoomLobbyProps) {
             >
               {busyAction === 'join' ? 'Joining Private Room...' : 'Join Partner Room'}
             </button>
-          </motion.form>
+          </form>
         </div>
       </div>
     </div>

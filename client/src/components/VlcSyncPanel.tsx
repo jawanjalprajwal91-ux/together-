@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import { registerPlugin } from '@capacitor/core';
 import type { Socket } from 'socket.io-client';
 import {
@@ -449,26 +448,21 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
     : selfBridge?.positionSec ?? partnerBridge?.positionSec ?? 0;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      className="space-y-5"
-    >
+    <div className="space-y-5">
       {/* Sync Header & Status */}
       <section className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-orange-500/25 to-pink-500/25 border border-orange-400/35 flex items-center justify-center">
-              <MonitorPlay className="h-6 w-6 text-orange-300" />
+            <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-pink-500/25 to-purple-500/25 border border-pink-400/35 flex items-center justify-center">
+              <MonitorPlay className="h-6 w-6 text-pink-300" />
             </div>
             <div>
               <h3 className="text-lg font-extrabold text-white">
-                {isNativeAndroid ? 'Android LibVLC Sync Mode' : 'VLC Sync Mode'}
+                {isNativeAndroid ? 'Phone Video Sync (MKV & MP4)' : 'VLC Sync Mode'}
               </h3>
               <p className="text-xs text-slate-400">
                 {isNativeAndroid
-                  ? 'Built-in VideoLAN LibVLC engine for MKV, MP4, HEVC & synced playback.'
+                  ? 'Pick the same saved movie on both phones — Play, Pause, Seek & Fullscreen stay synced!'
                   : 'Control playback directly in VLC—play, pause, and seek stay locked together.'}
               </p>
             </div>
@@ -500,14 +494,14 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
               <button
                 type="button"
                 onClick={() => void TogetherLibVlc.toggleFullscreen()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 text-xs text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white cursor-pointer"
               >
                 <Maximize2 className="h-3.5 w-3.5" /> Fullscreen
               </button>
               <button
                 type="button"
                 onClick={() => void handleAndroidCloseLibVlc()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/20 text-xs text-rose-200 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-rose-500/20 text-xs text-rose-200 cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" /> Close
               </button>
@@ -574,14 +568,14 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
             <h4 className="text-base font-bold text-white flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-pink-300" />
               {isNativeAndroid
-                ? 'Embedded Android LibVLC Player'
+                ? 'Choose Movie From Your Phone'
                 : isDesktopApp
                   ? '1-Click Windows VLC Sync'
                   : 'Secure Local VLC Pairing (Windows)'}
             </h4>
             <p className="text-xs text-slate-400 mt-0.5">
               {isNativeAndroid
-                ? 'Pick any MKV, MP4, or HEVC movie on your phone—plays directly inside TOGETHER with zero extra apps.'
+                ? 'Step 1: Both of you tap below and select the same movie file saved on your phone. Step 2: Tap Play Both and go Fullscreen!'
                 : 'VLC binds strictly to 127.0.0.1 on your PC with a one-time random password—never exposed to the internet.'}
             </p>
           </div>
@@ -604,10 +598,10 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
                 type="button"
                 disabled={busy}
                 onClick={handleAndroidOpenLibVlc}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-pink-500 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white hover:brightness-110 cursor-pointer disabled:opacity-60"
               >
                 <FolderOpen className="h-4 w-4" />
-                Open Movie in LibVLC
+                {androidVlcTitle ? 'Change Movie File' : 'Pick Movie From Phone'}
               </button>
             ) : isDesktopApp ? (
               <>
@@ -712,6 +706,6 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
           </div>
         )}
       </section>
-    </motion.div>
+    </div>
   );
 }

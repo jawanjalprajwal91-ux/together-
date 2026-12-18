@@ -9,7 +9,6 @@ import {
   Film,
   Globe,
   Heart,
-  HeartHandshake,
   Home,
   KeyRound,
   Lock,
@@ -495,20 +494,18 @@ export function PrivateSpace({
     setBrowserPerm(perm);
   }
 
+  const isNativeApp = isCapacitorNative();
   const navItems: { id: ActiveTab; label: string; icon: typeof Home; badge?: string; unread?: number }[] = [
-    { id: 'room', label: 'Room', icon: Home },
+    { id: 'room', label: 'Home', icon: Home },
     { id: 'chat', label: 'Chat', icon: MessageCircleHeart, unread: unreadCount },
-    { id: 'watch', label: 'Movie Room', icon: Film },
-    { id: 'vlc', label: 'VLC Sync', icon: MonitorPlay },
+    { id: 'watch', label: 'Watch', icon: Film },
+    { id: 'vlc', label: isNativeApp ? 'Phone Video' : 'VLC Sync', icon: MonitorPlay },
     { id: 'journal', label: 'Memories', icon: CalendarHeart },
     { id: 'profile', label: 'Settings', icon: SlidersHorizontal },
   ];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#07040f] relative overflow-hidden pb-20 md:pb-0">
-      {/* Subtle ambient glow */}
-      <div className="pointer-events-none fixed -top-40 -left-32 h-96 w-96 rounded-full bg-purple-700/20 blur-[140px]" />
-      <div className="pointer-events-none fixed bottom-0 right-0 h-96 w-96 rounded-full bg-pink-600/15 blur-[140px]" />
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#07040f] bg-[radial-gradient(ellipse_at_top_left,_rgba(168,85,247,0.16),_transparent_50%)] relative overflow-hidden pb-20 md:pb-0">
 
       {/* In-app Chat Notification Toast */}
       <AnimatePresence>
@@ -545,15 +542,17 @@ export function PrivateSpace({
       </AnimatePresence>
 
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:w-64 md:flex-col md:justify-between border-r border-white/10 bg-[#0b0618]/80 backdrop-blur-xl p-5 shrink-0 z-10">
+      <aside className="hidden md:flex md:w-64 md:flex-col md:justify-between border-r border-white/10 bg-[#0b0618]/95 p-5 shrink-0 z-10">
         <div>
           <div className="flex items-center gap-3 px-2 mb-8">
-            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-pink-500 via-purple-500 to-sky-400 flex items-center justify-center shadow-md shadow-pink-500/20">
-              <HeartHandshake className="h-5 w-5 text-white" />
-            </div>
+            <img
+              src="/icon.svg"
+              alt="TOGETHER"
+              className="h-10 w-10 rounded-xl shadow-md shadow-pink-500/20 shrink-0"
+            />
             <div>
               <h1 className="font-extrabold tracking-tight text-white leading-none">TOGETHER</h1>
-              <p className="text-[11px] text-slate-400 mt-1">Private Two-Person Space</p>
+              <p className="text-[11px] text-pink-200/80 mt-1 font-medium">by Dc prajwal ♥</p>
             </div>
           </div>
 
@@ -733,20 +732,66 @@ export function PrivateSpace({
           </div>
         )}
 
-        <AnimatePresence mode="wait">
-          {activeTab === 'room' && (
-            <motion.div
-              key="room"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              className="space-y-6"
-            >
-              {/* Couple Profiles */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <MemberCard member={selfMember} fallbackLabel="Your Profile" />
-                <MemberCard member={partnerMember} fallbackLabel="Waiting for Partner" />
+        {activeTab === 'room' && (
+          <div className="space-y-5">
+            {/* Simple 3-Step Guide for Both Partners */}
+            <section className="love-card rounded-3xl p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <img src="/icon.svg" alt="TOGETHER" className="h-8 w-8 rounded-xl shrink-0" />
+                  <div>
+                    <h3 className="text-sm sm:text-base font-extrabold text-white">
+                      How to Watch Together (Easy Guide)
+                    </h3>
+                    <p className="text-[11px] text-pink-200/80">
+                      Crafted with love · by Dc prajwal ♥
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('watch')}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Watch Link / Timer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('vlc')}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    {isNativeApp ? 'Play Phone Video' : 'Open VLC Sync'}
+                  </button>
+                </div>
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs text-slate-200/90">
+                <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
+                  <span className="font-bold text-pink-300">1. Connect Both Phones</span>
+                  <p className="text-[11px] text-slate-300/80 mt-0.5">
+                    Share your invite code below so both of you appear online here.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
+                  <span className="font-bold text-purple-300">2. Pick Your Movie</span>
+                  <p className="text-[11px] text-slate-300/80 mt-0.5">
+                    Use <strong>Watch</strong> for video links/MP4s or <strong>{isNativeApp ? 'Phone Video' : 'VLC Sync'}</strong> for MKV/saved files.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
+                  <span className="font-bold text-sky-300">3. Talk &amp; Go Fullscreen</span>
+                  <p className="text-[11px] text-slate-300/80 mt-0.5">
+                    Tap the Mic above anytime, hit Play, and tap Fullscreen to watch smoothly together.
+                  </p>
+                </div>
+              </div>
+            </section>
+
+            {/* Couple Profiles */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <MemberCard member={selfMember} fallbackLabel="Your Profile" />
+              <MemberCard member={partnerMember} fallbackLabel="Waiting for Partner" />
+            </div>
 
               {/* Invitation Security Panel */}
               <section className="glass-panel rounded-3xl p-5 sm:p-6">
@@ -970,7 +1015,7 @@ export function PrivateSpace({
                   </div>
                 </div>
               </section>
-            </motion.div>
+            </div>
           )}
 
           {activeTab === 'chat' && (
@@ -1031,19 +1076,21 @@ export function PrivateSpace({
           )}
 
           {activeTab === 'profile' && (
-            <motion.form
+            <form
               key="profile"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
               onSubmit={handleSaveSettings}
               className="glass-panel rounded-3xl p-6 sm:p-7 space-y-6"
             >
-              <div>
-                <h3 className="text-lg font-bold text-white">Personal Profile &amp; Room Settings</h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Updates sync immediately with your partner inside this private room.
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-bold text-white">Personal Profile &amp; Room Settings</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Updates sync immediately with your partner inside this private room.
+                  </p>
+                </div>
+                <span className="text-[11px] font-semibold px-3 py-1 rounded-full bg-pink-500/15 border border-pink-400/25 text-pink-200">
+                  TOGETHER · by Dc prajwal ♥
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1201,13 +1248,12 @@ export function PrivateSpace({
                   {busy ? 'Saving...' : 'Save Preferences'}
                 </button>
               </div>
-            </motion.form>
+            </form>
           )}
-        </AnimatePresence>
       </main>
 
       {/* Mobile Bottom Nav */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0b0618]/95 backdrop-blur-xl border-t border-white/10 px-2 py-2 flex items-center justify-around z-20">
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-[#0b0618]/98 border-t border-white/10 px-1.5 py-2 flex items-center justify-around z-20">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -1216,17 +1262,17 @@ export function PrivateSpace({
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`relative flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-medium transition ${
+              className={`relative flex flex-col items-center gap-1 px-2 py-1.5 rounded-xl text-[10px] font-medium transition ${
                 active ? 'text-pink-300' : 'text-slate-400'
               }`}
             >
               <Icon className="h-5 w-5" />
               {item.unread ? (
-                <span className="absolute top-0.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-pink-500 text-[10px] font-bold text-white flex items-center justify-center">
+                <span className="absolute top-0.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-pink-500 text-[10px] font-bold text-white flex items-center justify-center">
                   {item.unread}
                 </span>
               ) : null}
-              <span>{item.label}</span>
+              <span className="truncate max-w-[62px]">{item.label}</span>
             </button>
           );
         })}
@@ -1234,7 +1280,7 @@ export function PrivateSpace({
 
       {/* Confirm Disconnect Modal */}
       {confirmLeave && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-4 z-50">
           <div className="glass-panel rounded-3xl p-6 max-w-sm w-full space-y-4">
             <h3 className="text-lg font-bold text-white">Disconnect from {room.name}?</h3>
             <p className="text-xs text-slate-300/80 leading-relaxed">
