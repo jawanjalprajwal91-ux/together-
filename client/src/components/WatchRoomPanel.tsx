@@ -9,24 +9,30 @@ import {
   Globe,
   Maximize2,
   MessageCircleHeart,
+  Mic,
+  MicOff,
   Minimize2,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Send,
   ShieldCheck,
   Sparkles,
   Timer,
   Tv,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import { ChatPanel } from './ChatPanel';
+import { isCapacitorNative } from '../utils/serverConfig';
 import type { ChatMessage, MoviePlaybackState, MovieSourceType, RoomMember, User } from '../types';
 
 const SAMPLE_CC_URL = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+const FS_QUICK_EMOJIS = ['❤️', '😂', '🥰', '🍿', '🔥', '🌙'];
 
 interface WatchRoomPanelProps {
   user: User;
@@ -34,14 +40,21 @@ interface WatchRoomPanelProps {
   partner?: RoomMember;
   socket: Socket | null;
   initialTitle?: string;
-  // Chat props so chat stays accessible right inside Watch Room
+  // Chat + Mic props so both stay accessible right inside Watch Room & Fullscreen
   messages: ChatMessage[];
   chatLoading: boolean;
   partnerTyping: boolean;
   unreadCount: number;
+  micOn: boolean;
+  muted: boolean;
+  partnerSpeaking: boolean;
+  onTurnMicOn: () => void;
+  onTurnMicOff: () => void;
+  onToggleMute: () => void;
   onSendMessage: (body: string, kind: 'text' | 'goodnight') => Promise<void>;
   onTypingChange: (isTyping: boolean) => void;
   onMarkChatRead: () => void;
+  onOpenPhoneVideo?: () => void;
   onSavedToHistory: () => void;
 }
 
@@ -66,9 +79,16 @@ export function WatchRoomPanel({
   chatLoading,
   partnerTyping,
   unreadCount,
+  micOn,
+  muted,
+  partnerSpeaking,
+  onTurnMicOn,
+  onTurnMicOff,
+  onToggleMute,
   onSendMessage,
   onTypingChange,
   onMarkChatRead,
+  onOpenPhoneVideo,
   onSavedToHistory,
 }: WatchRoomPanelProps) {
   const [playback, setPlayback] = useState<MoviePlaybackState>({
@@ -105,10 +125,18 @@ export function WatchRoomPanel({
   } | null>(null);
   const [countdownLeft, setCountdownLeft] = useState<number | null>(null);
   const [savingHistory, setSavingHistory] = useState(false);
+  const [videoLoading, setVideoLoading] = useState(false);
+  const [fsControlsVisible, setFsControlsVisible] = useState(true);
+  const [fsChatOpen, setFsChatOpen] = useState(false);
+  const [fsDraft, setFsDraft] = useState('');
+  const [fsToastMsg, setFsToastMsg] = useState<{ sender: string; body: string } | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fsChatEndRef = useRef<HTMLDivElement | null>(null);
+  const lastSeenFsMsgIdRef = useRef<string | null>(null);
+  const fsHideTimerRef = useRef<number | null>(null);
   const suppressLocalUntilRef = useRef(0);
   const seqRef = useRef(0);
   const playbackRef = useRef(playback);
@@ -167,6 +195,61 @@ export function WatchRoomPanel({
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+
+  // Auto-hide fullscreen controls after 4.5s unless chat pop-up is open
+  const bumpFsControls = useCallback(() => {
+    setFsControlsVisible(true);
+    if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
+    if (isFullscreen && !fsChatOpen) {
+      fsHideTimerRef.current = window.setTimeout(() => {
+        setFsControlsVisible(false);
+      }, 4500);
+    }
+  }, [isFullscreen, fsChatOpen]);
+
+  useEffect(() => {
+    if (!isFullscreen) {
+      setFsChatOpen(false);
+      setFsControlsVisible(true);
+      setFsToastMsg(null);
+      if (fsHideTimerRef.current) window.clearTimeout(fsHideTimerRef.current);
+      return;
+    }
+    bumpFsControls();
+  }, [isFullscreen, fsChatOpen, bumpFsControls]);
+
+  // Show incoming partner messages as a mini pop-up toast in fullscreen when chat drawer is closed
+  useEffect(() => {
+    const latest = messages[messages.length - 1];
+    if (!latest) return;
+    if (lastSeenFsMsgIdRef.current === null) {
+      lastSeenFsMsgIdRef.current = latest.id;
+      return;
+    }
+    if (latest.id === lastSeenFsMsgIdRef.current) return;
+    lastSeenFsMsgIdRef.current = latest.id;
+
+    if (fsChatOpen) {
+      fsChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      onMarkChatRead();
+      return;
+    }
+    if (isFullscreen && latest.senderId !== user.id) {
+      setFsToastMsg({
+        sender: partner?.name || 'Partner',
+        body: latest.body,
+      });
+      const tid = window.setTimeout(() => setFsToastMsg(null), 4200);
+      return () => window.clearTimeout(tid);
+    }
+  }, [messages, isFullscreen, fsChatOpen, user.id, partner?.name, onMarkChatRead]);
+
+  useEffect(() => {
+    if (fsChatOpen) {
+      fsChatEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      onMarkChatRead();
+    }
+  }, [fsChatOpen, onMarkChatRead]);
 
   // Apply incoming synchronized playback state to HTML5 <video> safely without triggering bounce loops
   const applyRemoteToVideo = useCallback(
@@ -660,7 +743,7 @@ export function WatchRoomPanel({
                 </p>
               )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -676,6 +759,16 @@ export function WatchRoomPanel({
                 <FolderOpen className="h-4 w-4" />
                 Choose Video File
               </button>
+              {isCapacitorNative() && onOpenPhoneVideo && (
+                <button
+                  type="button"
+                  onClick={onOpenPhoneVideo}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-pink-500/20 border border-pink-400/35 text-xs font-semibold text-pink-100 hover:bg-pink-500/30 cursor-pointer"
+                >
+                  <Film className="h-3.5 w-3.5" />
+                  MKV / HEVC? Use Phone Video
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -727,12 +820,13 @@ export function WatchRoomPanel({
           ref={stageRef}
           className={
             isFullscreen
-              ? 'fixed inset-0 z-50 bg-black flex flex-col justify-between overflow-hidden'
+              ? 'fixed inset-0 z-[100] bg-black flex flex-col justify-between overflow-hidden'
               : `${showSideChat ? 'lg:col-span-7' : ''} glass-panel rounded-3xl overflow-hidden flex flex-col`
           }
         >
-          {/* Cinema Top Info Strip */}
-          <div className="px-4 py-3 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 bg-black/30">
+          {/* Cinema Top Info Strip (hidden automatically in fullscreen when controls auto-fade) */}
+          {(!isFullscreen || fsControlsVisible) && (
+          <div className="px-4 py-2.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 bg-[#0b0618]/90 z-20">
             <div className="flex items-center gap-2 min-w-0">
               <Film className="h-4 w-4 text-pink-300 shrink-0" />
               <span className="text-xs sm:text-sm font-bold text-white truncate">
@@ -745,7 +839,7 @@ export function WatchRoomPanel({
 
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
               {partner ? (
-                <span className="text-slate-300">
+                <span className="text-slate-300 hidden sm:inline">
                   {partner.isOnline
                     ? partnerProgress && Date.now() - partnerProgress.timestamp < 8000
                       ? `${partner.name}: ${formatClock(partnerProgress.positionSec)}`
@@ -767,15 +861,176 @@ export function WatchRoomPanel({
                   {driftSec <= 1.2 ? 'In Sync' : `${driftSec.toFixed(1)}s drift`}
                 </span>
               )}
+
+              {/* Fullscreen Quick Mic + Chat Pop-up Pills */}
+              {isFullscreen && (
+                <div className="flex items-center gap-1.5 ml-1">
+                  <button
+                    type="button"
+                    onClick={() => (micOn ? onToggleMute() : onTurnMicOn())}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer ${
+                      !micOn
+                        ? 'bg-white/10 border-white/20 text-slate-200'
+                        : muted
+                          ? 'bg-amber-500/20 border-amber-400/40 text-amber-100'
+                          : 'bg-emerald-500/25 border-emerald-400/45 text-emerald-100'
+                    }`}
+                  >
+                    {muted || !micOn ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
+                    {!micOn ? 'Mic Off' : muted ? 'Muted' : partnerSpeaking ? 'Live · Talking' : 'Mic Live'}
+                  </button>
+                  {micOn && (
+                    <button
+                      type="button"
+                      onClick={onTurnMicOff}
+                      title="Disconnect Mic"
+                      className="p-1 rounded-full bg-rose-500/25 border border-rose-400/40 text-rose-100 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !fsChatOpen;
+                      setFsChatOpen(next);
+                      if (next) onMarkChatRead();
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer ${
+                      fsChatOpen
+                        ? 'bg-pink-500 text-white border-pink-300'
+                        : 'bg-purple-600/80 border-pink-400/40 text-white'
+                    }`}
+                  >
+                    <MessageCircleHeart className="h-3 w-3" />
+                    Chat {unreadCount > 0 ? `(${unreadCount})` : ''}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
+          )}
 
           {/* Video Screen / Watch-Party Clock */}
           <div
+            onClick={() => {
+              if (isFullscreen) {
+                if (fsControlsVisible && !fsChatOpen) setFsControlsVisible(false);
+                else bumpFsControls();
+              }
+            }}
             className={`relative bg-black flex items-center justify-center ${
-              isFullscreen ? 'flex-1 min-h-0' : 'aspect-video'
+              isFullscreen ? 'flex-1 min-h-0 w-full' : 'aspect-video'
             }`}
           >
+            {videoLoading && activeVideoSrc && !videoError && (
+              <div className="absolute inset-0 z-10 pointer-events-none flex items-center justify-center">
+                <span className="px-3.5 py-1.5 rounded-full bg-[#120724]/90 border border-pink-400/35 text-xs text-pink-100">
+                  Loading video...
+                </span>
+              </div>
+            )}
+
+            {/* Incoming chat mini toast in fullscreen when chat drawer is closed */}
+            {isFullscreen && !fsChatOpen && fsToastMsg && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFsToastMsg(null);
+                  setFsChatOpen(true);
+                  setFsControlsVisible(true);
+                }}
+                className="absolute top-3 right-3 z-30 max-w-xs rounded-2xl bg-[#140829]/90 border border-pink-400/45 px-3.5 py-2 text-left shadow-xl cursor-pointer"
+              >
+                <p className="text-[11px] font-bold text-pink-200">{fsToastMsg.sender}</p>
+                <p className="text-xs text-white truncate">{fsToastMsg.body}</p>
+              </button>
+            )}
+
+            {/* Floating Mini Chat Pop-up inside Fullscreen */}
+            {isFullscreen && fsChatOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute top-3 right-3 z-30 w-[min(90vw,330px)] max-h-[68vh] flex flex-col rounded-2xl bg-[#120724]/92 border border-pink-400/40 shadow-2xl overflow-hidden"
+              >
+                <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2 bg-purple-950/60">
+                  <span className="text-xs font-bold text-pink-200 flex items-center gap-1.5">
+                    <MessageCircleHeart className="h-3.5 w-3.5" />
+                    Live Chat {partnerTyping ? '· typing...' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFsChatOpen(false)}
+                    className="p-1 rounded-lg bg-white/10 text-slate-200 hover:text-white cursor-pointer"
+                    aria-label="Close chat pop-up"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5 min-h-[110px] max-h-[210px]">
+                  {messages.slice(-25).map((m) => {
+                    const isSelf = m.senderId === user.id;
+                    return (
+                      <div
+                        key={m.id}
+                        className={`rounded-xl px-2.5 py-1.5 text-xs ${
+                          isSelf
+                            ? 'ml-6 bg-sky-500/20 border border-sky-400/30 text-sky-50'
+                            : 'mr-6 bg-pink-500/20 border border-pink-400/30 text-pink-50'
+                        }`}
+                      >
+                        <span className="font-bold text-[10px] opacity-80 mr-1.5">
+                          {isSelf ? 'You' : partner?.name || 'Partner'}:
+                        </span>
+                        <span className="break-words">{m.body}</span>
+                      </div>
+                    );
+                  })}
+                  <div ref={fsChatEndRef} />
+                </div>
+
+                <div className="px-2.5 py-1.5 border-t border-white/10 flex items-center gap-1 overflow-x-auto">
+                  {FS_QUICK_EMOJIS.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => void onSendMessage(em, 'text')}
+                      className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-pink-500/30 text-xs cursor-pointer shrink-0"
+                    >
+                      {em}
+                    </button>
+                  ))}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const text = fsDraft.trim();
+                    if (!text) return;
+                    setFsDraft('');
+                    void onSendMessage(text, 'text');
+                  }}
+                  className="p-2 border-t border-white/10 flex items-center gap-1.5 bg-black/30"
+                >
+                  <input
+                    type="text"
+                    value={fsDraft}
+                    onChange={(e) => setFsDraft(e.target.value)}
+                    placeholder="Message..."
+                    className="flex-1 min-w-0 rounded-xl bg-white/10 border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-pink-400"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1.5 rounded-xl bg-pink-500 text-white text-xs font-semibold cursor-pointer shrink-0"
+                    aria-label="Send message"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              </div>
+            )}
             {countdownLeft !== null && (
               <div className="absolute inset-0 z-20 bg-black/85 flex flex-col items-center justify-center">
                 <span className="text-xs uppercase tracking-widest text-pink-300 mb-2">
@@ -817,8 +1072,20 @@ export function WatchRoomPanel({
                 ref={videoRef}
                 src={activeVideoSrc}
                 playsInline
+                preload="auto"
+                onLoadStart={() => setVideoLoading(true)}
+                onLoadedData={() => setVideoLoading(false)}
+                onCanPlay={() => setVideoLoading(false)}
                 onLoadedMetadata={(e) => {
                   const v = e.currentTarget;
+                  setVideoLoading(false);
+                  if (v.videoWidth === 0 && v.videoHeight === 0) {
+                    setVideoError(
+                      isCapacitorNative()
+                        ? 'This file codec (e.g. MKV / HEVC) plays black here—tap "Open in Phone Video" below for crisp hardware playback.'
+                        : 'Video track could not be decoded by this browser (MKV/HEVC). Use MP4/WebM or VLC Sync Mode.'
+                    );
+                  }
                   setLocalDuration(v.duration || 0);
                   v.volume = videoVolume;
                   v.muted = videoMuted;
@@ -830,6 +1097,7 @@ export function WatchRoomPanel({
                   setLocalPos(e.currentTarget.currentTime);
                 }}
                 onPlay={(e) => {
+                  setVideoLoading(false);
                   if (Date.now() < suppressLocalUntilRef.current) return;
                   emitControl('play', e.currentTarget.currentTime);
                 }}
@@ -842,10 +1110,13 @@ export function WatchRoomPanel({
                   emitControl('seek', e.currentTarget.currentTime);
                 }}
                 onError={(e) => {
+                  setVideoLoading(false);
                   const code = e.currentTarget.error?.code;
                   if (code === 4) {
                     setVideoError(
-                      'This video format/codec is not supported by your browser (for example MKV/HEVC). Use MP4/WebM here or use Phase 5 VLC Sync Mode.'
+                      isCapacitorNative()
+                        ? 'This video format/codec (MKV/HEVC) is unsupported here. Tap "Open in Phone Video" below!'
+                        : 'This video format/codec is not supported by your browser (for example MKV/HEVC). Use MP4/WebM here or VLC Sync Mode.'
                     );
                   } else {
                     setVideoError(
@@ -853,7 +1124,7 @@ export function WatchRoomPanel({
                     );
                   }
                 }}
-                className="w-full h-full object-contain"
+                className="w-full h-full max-w-full max-h-full object-contain"
               />
             ) : (
               <div className="text-center p-6 max-w-md space-y-2">
@@ -871,9 +1142,23 @@ export function WatchRoomPanel({
           </div>
 
           {videoError && (
-            <div className="px-4 py-2.5 bg-rose-500/15 border-t border-rose-400/25 flex items-start gap-2 text-xs text-rose-200">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{videoError}</span>
+            <div className="px-4 py-2.5 bg-rose-500/15 border-t border-rose-400/25 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-200 z-20">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{videoError}</span>
+              </div>
+              {isCapacitorNative() && onOpenPhoneVideo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isFullscreen) void toggleFullscreen();
+                    onOpenPhoneVideo();
+                  }}
+                  className="px-3 py-1 rounded-lg bg-pink-500 text-white font-semibold text-xs cursor-pointer shrink-0"
+                >
+                  Open in Phone Video
+                </button>
+              )}
             </div>
           )}
 
@@ -884,7 +1169,8 @@ export function WatchRoomPanel({
           )}
 
           {/* Custom Synced Control Deck */}
-          <div className="p-3.5 sm:p-4 bg-[#0b0618]/90 border-t border-white/10 space-y-3">
+          {(!isFullscreen || fsControlsVisible) && (
+          <div className="p-3.5 sm:p-4 bg-[#0b0618]/92 border-t border-white/10 space-y-3 z-20">
             {/* Scrubber */}
             <div className="flex items-center gap-3">
               <span className="text-[11px] font-mono text-slate-300 w-14 text-right">
@@ -1007,6 +1293,7 @@ export function WatchRoomPanel({
               </div>
             </div>
           </div>
+          )}
         </div>
 
         {/* Docked Live Chat while watching */}

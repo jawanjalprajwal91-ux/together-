@@ -3,10 +3,9 @@
 @layer base {
   html, body {
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    background: radial-gradient(circle at 18% 12%, rgba(236, 72, 153, 0.18), transparent 45%),
-      radial-gradient(circle at 84% 18%, rgba(147, 51, 234, 0.2), transparent 45%),
+    background: radial-gradient(circle at 18% 12%, rgba(236, 72, 153, 0.16), transparent 45%),
+      radial-gradient(circle at 84% 18%, rgba(147, 51, 234, 0.18), transparent 45%),
       #090314;
-    background-attachment: fixed;
     color: #f8fafc;
     overflow-x: hidden;
     -webkit-tap-highlight-color: transparent;
@@ -17,21 +16,19 @@
   }
 }
 
-/* Smooth GPU-friendly midnight-velvet cards (no heavy mobile backdrop blur lag) */
+/* Smooth midnight-velvet cards (zero transform containment or blur lag) */
 .glass-panel {
   background: linear-gradient(155deg, rgba(33, 14, 58, 0.94), rgba(15, 7, 31, 0.97));
   border: 1px solid rgba(244, 114, 182, 0.18);
   box-shadow:
     0 14px 36px -14px rgba(5, 2, 14, 0.8),
     inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
-  transform: translateZ(0);
 }
 
 .love-card {
   background: linear-gradient(145deg, rgba(236, 72, 153, 0.18), rgba(147, 51, 234, 0.16), rgba(16, 7, 34, 0.97));
   border: 1px solid rgba(244, 114, 182, 0.32);
   box-shadow: 0 12px 32px -16px rgba(236, 72, 153, 0.4);
-  transform: translateZ(0);
 }
 
 .glow-ring {

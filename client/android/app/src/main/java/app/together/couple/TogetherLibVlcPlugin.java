@@ -1,10 +1,12 @@
 package app.together.couple;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -12,6 +14,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -19,12 +22,21 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import androidx.activity.result.ActivityResult;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -32,6 +44,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONObject;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
@@ -41,8 +54,10 @@ import java.util.ArrayList;
 
 /**
  * Embedded LibVLC player plugin for TOGETHER Android APK.
- * Plays local MKV/MP4/HEVC/AC3 videos directly inside the app with full
- * programmatic Play / Pause / Seek / Timestamp sync.
+ * Plays local MKV/MP4/HEVC/AC3 videos directly inside the app with:
+ * - Guaranteed non-zero Surface sizing before attach & hardware->software auto fallback
+ * - Programmatic Play / Pause / Seek / Timestamp sync
+ * - Landscape immersive fullscreen with floating Chat pop-up & live Mic toggle
  */
 @CapacitorPlugin(name = "TogetherLibVlc")
 public class TogetherLibVlcPlugin extends Plugin {
@@ -51,18 +66,52 @@ public class TogetherLibVlcPlugin extends Plugin {
     private VLCVideoLayout videoLayout;
     private FrameLayout videoContainer;
     private LinearLayout rootColumn;
-    private LinearLayout overlayControls;
+
+    // Overlay views inside videoContainer
+    private TextView loadingBadge;
+    private LinearLayout bottomOverlayBar;
+    private LinearLayout topRightPills;
+    private LinearLayout chatPopupCard;
+    private LinearLayout chatMessagesList;
+    private ScrollView chatScrollView;
+    private EditText chatInput;
+    private TextView chatToastBanner;
+
     private Button overlayPlayBtn;
+    private Button micPillBtn;
+    private Button micOffBtn;
+    private Button chatPillBtn;
+
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean isFullscreen = false;
+    private boolean chatPopupOpen = false;
+    private boolean hasRenderedVout = false;
+    private boolean triedSoftwareFallback = false;
+    private boolean currentUseHw = true;
+    private String lastSeenToastMsgId = "";
+
     private final Runnable hideOverlayTask = () -> {
-        if (overlayControls != null && isFullscreen) {
-            overlayControls.setVisibility(View.GONE);
-        }
+        if (!isFullscreen || chatPopupOpen) return;
+        if (chatInput != null && chatInput.hasFocus()) return;
+        if (bottomOverlayBar != null) bottomOverlayBar.setVisibility(View.GONE);
+        if (topRightPills != null) topRightPills.setVisibility(View.GONE);
     };
+
+    private final Runnable hideToastTask = () -> {
+        if (chatToastBanner != null) chatToastBanner.setVisibility(View.GONE);
+    };
+
+    private Uri activeUri;
     private ParcelFileDescriptor activePfd;
     private boolean layoutAttached = false;
     private long lastTimeEmitMs = 0L;
+
+    private final Runnable voutFallbackTask = () -> {
+        if (mediaPlayer != null && !hasRenderedVout && currentUseHw && !triedSoftwareFallback && activeUri != null) {
+            triedSoftwareFallback = true;
+            uiHandler.post(() -> startMediaFromUri(false));
+        }
+    };
 
     private int dp(int value) {
         return Math.round(
@@ -74,36 +123,82 @@ public class TogetherLibVlcPlugin extends Plugin {
         );
     }
 
-    private Button makeOverlayButton(String text, int bgColor) {
+    private GradientDrawable roundedBg(int fillColor, int cornerDp, int strokeColor) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(fillColor);
+        bg.setCornerRadius(dp(cornerDp));
+        if (strokeColor != 0) {
+            bg.setStroke(dp(1), strokeColor);
+        }
+        return bg;
+    }
+
+    private Button makePillButton(String text, int bgColor, int strokeColor) {
         Button btn = new Button(getContext());
         btn.setText(text);
         btn.setTextColor(Color.WHITE);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         btn.setAllCaps(false);
-        btn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        btn.setPadding(dp(12), dp(6), dp(12), dp(6));
         btn.setMinHeight(0);
         btn.setMinimumHeight(0);
         btn.setMinWidth(0);
         btn.setMinimumWidth(0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(bgColor);
-        bg.setCornerRadius(dp(16));
-        btn.setBackground(bg);
+        btn.setBackground(roundedBg(bgColor, 16, strokeColor));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        lp.setMargins(dp(5), 0, dp(5), 0);
+        lp.setMargins(dp(4), 0, dp(4), 0);
         btn.setLayoutParams(lp);
         return btn;
     }
 
+    private void emitUiAction(String action, String body) {
+        JSObject payload = new JSObject();
+        payload.put("action", action);
+        if (body != null) payload.put("body", body);
+        notifyListeners("vlcUiAction", payload);
+    }
+
     private void showOverlayTemporarily() {
-        if (overlayControls == null) return;
         uiHandler.removeCallbacks(hideOverlayTask);
-        overlayControls.setVisibility(View.VISIBLE);
-        if (isFullscreen) {
-            uiHandler.postDelayed(hideOverlayTask, 4000L);
+        if (bottomOverlayBar != null) bottomOverlayBar.setVisibility(View.VISIBLE);
+        if (topRightPills != null) topRightPills.setVisibility(View.VISIBLE);
+        if (isFullscreen && !chatPopupOpen) {
+            uiHandler.postDelayed(hideOverlayTask, 5000L);
+        }
+    }
+
+    private void setChatPopupVisible(boolean open) {
+        chatPopupOpen = open && isFullscreen;
+        if (chatPopupCard != null) {
+            chatPopupCard.setVisibility(chatPopupOpen ? View.VISIBLE : View.GONE);
+        }
+        if (chatPopupOpen) {
+            uiHandler.removeCallbacks(hideOverlayTask);
+            if (bottomOverlayBar != null) bottomOverlayBar.setVisibility(View.VISIBLE);
+            if (topRightPills != null) topRightPills.setVisibility(View.VISIBLE);
+            if (chatToastBanner != null) chatToastBanner.setVisibility(View.GONE);
+            emitUiAction("markChatRead", null);
+            if (chatScrollView != null) {
+                chatScrollView.post(() -> chatScrollView.fullScroll(View.FOCUS_DOWN));
+            }
+        } else {
+            hideKeyboard();
+            if (isFullscreen) {
+                showOverlayTemporarily();
+            }
+        }
+    }
+
+    private void hideKeyboard() {
+        if (chatInput != null) {
+            chatInput.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(chatInput.getWindowToken(), 0);
+            }
         }
     }
 
@@ -140,6 +235,7 @@ public class TogetherLibVlcPlugin extends Plugin {
                         | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 );
             }
+            if (rootColumn != null) rootColumn.setPadding(0, 0, 0, 0);
             webView.setVisibility(View.GONE);
             videoContainer.setLayoutParams(
                 new LinearLayout.LayoutParams(
@@ -150,6 +246,7 @@ public class TogetherLibVlcPlugin extends Plugin {
             showOverlayTemporarily();
         } else {
             uiHandler.removeCallbacks(hideOverlayTask);
+            setChatPopupVisible(false);
             activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController ctrl = activity.getWindow().getInsetsController();
@@ -160,6 +257,7 @@ public class TogetherLibVlcPlugin extends Plugin {
                 activity.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
             }
             webView.setVisibility(View.VISIBLE);
+            if (rootColumn != null) ViewCompat.requestApplyInsets(rootColumn);
             int width = Math.min(
                 activity.getResources().getDisplayMetrics().widthPixels,
                 activity.getResources().getDisplayMetrics().heightPixels
@@ -168,10 +266,16 @@ public class TogetherLibVlcPlugin extends Plugin {
             videoContainer.setLayoutParams(
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, videoHeight)
             );
-            if (overlayControls != null) {
-                overlayControls.setVisibility(View.GONE);
-            }
+            if (bottomOverlayBar != null) bottomOverlayBar.setVisibility(View.GONE);
+            if (topRightPills != null) topRightPills.setVisibility(View.GONE);
+            if (chatToastBanner != null) chatToastBanner.setVisibility(View.GONE);
         }
+        videoContainer.post(() -> {
+            if (mediaPlayer != null && videoLayout != null) {
+                mediaPlayer.setScale(0);
+                mediaPlayer.setAspectRatio(null);
+            }
+        });
     }
 
     private void ensureNativeContainer() {
@@ -188,6 +292,16 @@ public class TogetherLibVlcPlugin extends Plugin {
         rootColumn.setOrientation(LinearLayout.VERTICAL);
         rootColumn.setBackgroundColor(Color.parseColor("#07040F"));
 
+        ViewCompat.setOnApplyWindowInsetsListener(rootColumn, (v, insets) -> {
+            if (isFullscreen) {
+                v.setPadding(0, 0, 0, 0);
+            } else {
+                Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            }
+            return insets;
+        });
+
         videoContainer = new FrameLayout(getContext());
         videoContainer.setBackgroundColor(Color.BLACK);
         videoContainer.setVisibility(View.GONE);
@@ -201,24 +315,177 @@ public class TogetherLibVlcPlugin extends Plugin {
             )
         );
 
-        overlayControls = new LinearLayout(getContext());
-        overlayControls.setOrientation(LinearLayout.HORIZONTAL);
-        overlayControls.setGravity(Gravity.CENTER_VERTICAL);
-        overlayControls.setPadding(dp(10), dp(8), dp(10), dp(8));
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(Color.parseColor("#CC140A26"));
-        barBg.setCornerRadius(dp(22));
-        barBg.setStroke(dp(1), Color.parseColor("#55EC4899"));
-        overlayControls.setBackground(barBg);
-        overlayControls.setVisibility(View.GONE);
+        // Centered loading indicator until first video frame renders
+        loadingBadge = new TextView(getContext());
+        loadingBadge.setText("Loading video...");
+        loadingBadge.setTextColor(Color.WHITE);
+        loadingBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        loadingBadge.setPadding(dp(14), dp(8), dp(14), dp(8));
+        loadingBadge.setBackground(roundedBg(Color.parseColor("#CC140A26"), 16, Color.parseColor("#66EC4899")));
+        loadingBadge.setVisibility(View.GONE);
+        videoContainer.addView(
+            loadingBadge,
+            new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        );
 
-        Button backBtn = makeOverlayButton("-10s", Color.parseColor("#33FFFFFF"));
+        // Top-right Fullscreen Mic + Chat pills
+        topRightPills = new LinearLayout(getContext());
+        topRightPills.setOrientation(LinearLayout.HORIZONTAL);
+        topRightPills.setGravity(Gravity.CENTER_VERTICAL);
+        topRightPills.setVisibility(View.GONE);
+
+        micPillBtn = makePillButton("Mic Off", Color.parseColor("#CC1E1038"), Color.parseColor("#66FFFFFF"));
+        micPillBtn.setOnClickListener(v -> {
+            emitUiAction("toggleMic", null);
+            showOverlayTemporarily();
+        });
+
+        micOffBtn = makePillButton("Mic X", Color.parseColor("#CC9F1239"), Color.parseColor("#66FB7185"));
+        micOffBtn.setVisibility(View.GONE);
+        micOffBtn.setOnClickListener(v -> {
+            emitUiAction("turnMicOff", null);
+            showOverlayTemporarily();
+        });
+
+        chatPillBtn = makePillButton("Chat", Color.parseColor("#CC6B21A8"), Color.parseColor("#88F472B6"));
+        chatPillBtn.setOnClickListener(v -> setChatPopupVisible(!chatPopupOpen));
+
+        topRightPills.addView(micPillBtn);
+        topRightPills.addView(micOffBtn);
+        topRightPills.addView(chatPillBtn);
+
+        FrameLayout.LayoutParams topRightLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.END
+        );
+        topRightLp.setMargins(0, dp(14), dp(16), 0);
+        videoContainer.addView(topRightPills, topRightLp);
+
+        // Incoming chat mini toast when chat popup is minimized
+        chatToastBanner = new TextView(getContext());
+        chatToastBanner.setTextColor(Color.WHITE);
+        chatToastBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        chatToastBanner.setMaxLines(2);
+        chatToastBanner.setEllipsize(TextUtils.TruncateAt.END);
+        chatToastBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
+        chatToastBanner.setBackground(roundedBg(Color.parseColor("#DD1B0B36"), 14, Color.parseColor("#AAEC4899")));
+        chatToastBanner.setVisibility(View.GONE);
+        chatToastBanner.setOnClickListener(v -> setChatPopupVisible(true));
+        FrameLayout.LayoutParams toastLp = new FrameLayout.LayoutParams(
+            dp(260),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.END
+        );
+        toastLp.setMargins(0, dp(56), dp(16), 0);
+        videoContainer.addView(chatToastBanner, toastLp);
+
+        // Compact Floating Chat Pop-up Card in Fullscreen
+        chatPopupCard = new LinearLayout(getContext());
+        chatPopupCard.setOrientation(LinearLayout.VERTICAL);
+        chatPopupCard.setPadding(dp(10), dp(10), dp(10), dp(10));
+        chatPopupCard.setBackground(roundedBg(Color.parseColor("#E6120724"), 18, Color.parseColor("#88F472B6")));
+        chatPopupCard.setVisibility(View.GONE);
+        chatPopupCard.setClickable(true);
+
+        LinearLayout chatHeader = new LinearLayout(getContext());
+        chatHeader.setOrientation(LinearLayout.HORIZONTAL);
+        chatHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView chatTitle = new TextView(getContext());
+        chatTitle.setText("Live Couple Chat");
+        chatTitle.setTextColor(Color.parseColor("#FBCFE8"));
+        chatTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        chatTitle.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        chatHeader.addView(chatTitle, titleLp);
+        Button closeChatBtn = makePillButton("Hide", Color.parseColor("#33FFFFFF"), 0);
+        closeChatBtn.setOnClickListener(v -> setChatPopupVisible(false));
+        chatHeader.addView(closeChatBtn);
+        chatPopupCard.addView(chatHeader);
+
+        chatScrollView = new ScrollView(getContext());
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(118)
+        );
+        scrollLp.setMargins(0, dp(6), 0, dp(6));
+        chatMessagesList = new LinearLayout(getContext());
+        chatMessagesList.setOrientation(LinearLayout.VERTICAL);
+        chatScrollView.addView(chatMessagesList);
+        chatPopupCard.addView(chatScrollView, scrollLp);
+
+        // Quick 1-tap reaction emojis
+        LinearLayout emojiRow = new LinearLayout(getContext());
+        emojiRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] quickEmojis = new String[]{"\u2764\uFE0F", "\uD83D\uDE02", "\uD83E\uDD70", "\uD83C\uDF7F", "\uD83C\uDF19"};
+        for (String em : quickEmojis) {
+            Button eb = makePillButton(em, Color.parseColor("#22FFFFFF"), 0);
+            eb.setPadding(dp(8), dp(3), dp(8), dp(3));
+            eb.setOnClickListener(v -> emitUiAction("sendChat", em));
+            emojiRow.addView(eb);
+        }
+        chatPopupCard.addView(emojiRow);
+
+        LinearLayout inputRow = new LinearLayout(getContext());
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams inputRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        inputRowLp.setMargins(0, dp(6), 0, 0);
+
+        chatInput = new EditText(getContext());
+        chatInput.setHint("Type message...");
+        chatInput.setHintTextColor(Color.parseColor("#94A3B8"));
+        chatInput.setTextColor(Color.WHITE);
+        chatInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        chatInput.setSingleLine(true);
+        chatInput.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        chatInput.setPadding(dp(10), dp(6), dp(10), dp(6));
+        chatInput.setBackground(roundedBg(Color.parseColor("#26FFFFFF"), 12, Color.parseColor("#44F472B6")));
+        chatInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                sendCurrentChatInput();
+                return true;
+            }
+            return false;
+        });
+
+        Button sendBtn = makePillButton("Send", Color.parseColor("#FFEC4899"), 0);
+        sendBtn.setOnClickListener(v -> sendCurrentChatInput());
+
+        inputRow.addView(chatInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        inputRow.addView(sendBtn);
+        chatPopupCard.addView(inputRow, inputRowLp);
+
+        FrameLayout.LayoutParams chatPopupLp = new FrameLayout.LayoutParams(
+            dp(295),
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP | Gravity.END
+        );
+        chatPopupLp.setMargins(0, dp(54), dp(16), 0);
+        videoContainer.addView(chatPopupCard, chatPopupLp);
+
+        // Bottom Fullscreen Playback Deck
+        bottomOverlayBar = new LinearLayout(getContext());
+        bottomOverlayBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomOverlayBar.setGravity(Gravity.CENTER_VERTICAL);
+        bottomOverlayBar.setPadding(dp(10), dp(7), dp(10), dp(7));
+        bottomOverlayBar.setBackground(roundedBg(Color.parseColor("#CC140A26"), 22, Color.parseColor("#55EC4899")));
+        bottomOverlayBar.setVisibility(View.GONE);
+
+        Button backBtn = makePillButton("-10s", Color.parseColor("#33FFFFFF"), 0);
         backBtn.setOnClickListener(v -> {
             seekRelativeMs(-10000L);
             showOverlayTemporarily();
         });
 
-        overlayPlayBtn = makeOverlayButton("Pause", Color.parseColor("#FFEC4899"));
+        overlayPlayBtn = makePillButton("Pause", Color.parseColor("#FFEC4899"), 0);
         overlayPlayBtn.setOnClickListener(v -> {
             if (mediaPlayer != null) {
                 if (mediaPlayer.isPlaying()) {
@@ -232,33 +499,38 @@ public class TogetherLibVlcPlugin extends Plugin {
             showOverlayTemporarily();
         });
 
-        Button fwdBtn = makeOverlayButton("+10s", Color.parseColor("#33FFFFFF"));
+        Button fwdBtn = makePillButton("+10s", Color.parseColor("#33FFFFFF"), 0);
         fwdBtn.setOnClickListener(v -> {
             seekRelativeMs(10000L);
             showOverlayTemporarily();
         });
 
-        Button exitBtn = makeOverlayButton("Exit Fullscreen", Color.parseColor("#AA6B21A8"));
+        Button exitBtn = makePillButton("Exit", Color.parseColor("#AA6B21A8"), 0);
         exitBtn.setOnClickListener(v -> applyFullscreenUi(false));
 
-        overlayControls.addView(backBtn);
-        overlayControls.addView(overlayPlayBtn);
-        overlayControls.addView(fwdBtn);
-        overlayControls.addView(exitBtn);
+        bottomOverlayBar.addView(backBtn);
+        bottomOverlayBar.addView(overlayPlayBtn);
+        bottomOverlayBar.addView(fwdBtn);
+        bottomOverlayBar.addView(exitBtn);
 
         FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
         );
-        overlayLp.setMargins(0, 0, 0, dp(22));
-        videoContainer.addView(overlayControls, overlayLp);
+        overlayLp.setMargins(0, 0, 0, dp(16));
+        videoContainer.addView(bottomOverlayBar, overlayLp);
 
         View.OnClickListener toggleOverlay = v -> {
             if (isFullscreen) {
-                if (overlayControls.getVisibility() == View.VISIBLE) {
+                if (chatPopupOpen) {
+                    setChatPopupVisible(false);
+                    return;
+                }
+                if (bottomOverlayBar.getVisibility() == View.VISIBLE) {
                     uiHandler.removeCallbacks(hideOverlayTask);
-                    overlayControls.setVisibility(View.GONE);
+                    bottomOverlayBar.setVisibility(View.GONE);
+                    topRightPills.setVisibility(View.GONE);
                 } else {
                     showOverlayTemporarily();
                 }
@@ -267,7 +539,10 @@ public class TogetherLibVlcPlugin extends Plugin {
         videoLayout.setOnClickListener(toggleOverlay);
         videoContainer.setOnClickListener(toggleOverlay);
 
-        int width = getActivity().getResources().getDisplayMetrics().widthPixels;
+        int width = Math.min(
+            getActivity().getResources().getDisplayMetrics().widthPixels,
+            getActivity().getResources().getDisplayMetrics().heightPixels
+        );
         int videoHeight = (int) (width * 9.0f / 16.0f);
         rootColumn.addView(videoContainer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, videoHeight));
 
@@ -278,22 +553,52 @@ public class TogetherLibVlcPlugin extends Plugin {
         );
         rootColumn.addView(webView, webParams);
         parent.addView(rootColumn, index, origParams);
+        ViewCompat.requestApplyInsets(rootColumn);
         layoutAttached = true;
+    }
+
+    private void sendCurrentChatInput() {
+        if (chatInput == null) return;
+        String text = chatInput.getText().toString().trim();
+        if (text.isEmpty()) return;
+        chatInput.setText("");
+        emitUiAction("sendChat", text);
     }
 
     private void ensurePlayer() {
         ensureNativeContainer();
         if (libVlc == null) {
             ArrayList<String> options = new ArrayList<>();
-            options.add("--no-drop-late-frames");
-            options.add("--no-skip-frames");
+            options.add("--aout=opensles");
+            options.add("--audio-time-stretch");
             libVlc = new LibVLC(getContext(), options);
         }
         if (mediaPlayer == null) {
             mediaPlayer = new MediaPlayer(libVlc);
             mediaPlayer.attachViews(videoLayout, null, false, false);
+            mediaPlayer.setScale(0);
+            mediaPlayer.setAspectRatio(null);
             mediaPlayer.setEventListener(event -> {
-                if (event.type == MediaPlayer.Event.Playing) {
+                if (event.type == MediaPlayer.Event.Vout && event.getVoutCount() > 0) {
+                    hasRenderedVout = true;
+                    uiHandler.removeCallbacks(voutFallbackTask);
+                    uiHandler.post(() -> {
+                        if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
+                    });
+                } else if (event.type == MediaPlayer.Event.EncounteredError) {
+                    if (currentUseHw && !triedSoftwareFallback && activeUri != null) {
+                        triedSoftwareFallback = true;
+                        uiHandler.post(() -> startMediaFromUri(false));
+                    } else {
+                        uiHandler.post(() -> {
+                            if (loadingBadge != null) {
+                                loadingBadge.setText("Cannot decode this video file.");
+                                loadingBadge.setVisibility(View.VISIBLE);
+                            }
+                        });
+                        emitUiAction("videoError", "Could not decode this video file.");
+                    }
+                } else if (event.type == MediaPlayer.Event.Playing) {
                     emitState("playing");
                 } else if (event.type == MediaPlayer.Event.Paused) {
                     emitState("paused");
@@ -348,10 +653,52 @@ public class TogetherLibVlcPlugin extends Plugin {
         }
     }
 
+    private void startMediaFromUri(boolean useHw) {
+        if (activeUri == null) return;
+        try {
+            currentUseHw = useHw;
+            hasRenderedVout = false;
+            uiHandler.removeCallbacks(voutFallbackTask);
+
+            if (loadingBadge != null) {
+                loadingBadge.setText(useHw ? "Loading video..." : "Switching to compatibility decoder...");
+                loadingBadge.setVisibility(View.VISIBLE);
+            }
+
+            ensurePlayer();
+            if (mediaPlayer.isPlaying()) {
+                mediaPlayer.stop();
+            }
+            closePfd();
+            activePfd = getContext().getContentResolver().openFileDescriptor(activeUri, "r");
+            if (activePfd == null) {
+                if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
+                emitUiAction("videoError", "Unable to open selected video file.");
+                return;
+            }
+            Media media = new Media(libVlc, activePfd.getFileDescriptor());
+            media.setHWDecoderEnabled(useHw, false);
+            mediaPlayer.setMedia(media);
+            media.release();
+            mediaPlayer.setScale(0);
+            mediaPlayer.setAspectRatio(null);
+            mediaPlayer.play();
+            setKeepScreenOn(true);
+
+            if (useHw) {
+                uiHandler.postDelayed(voutFallbackTask, 2200L);
+            }
+        } catch (Exception ex) {
+            if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
+            emitUiAction("videoError", "Could not load video: " + ex.getMessage());
+        }
+    }
+
     @PluginMethod
     public void pickAndLoadMedia(PluginCall call) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setType("video/*");
         startActivityForResult(call, intent, "onVideoPicked");
     }
@@ -369,30 +716,102 @@ public class TogetherLibVlcPlugin extends Plugin {
             return;
         }
         String fileName = queryDisplayName(uri);
+        activeUri = uri;
+        triedSoftwareFallback = false;
 
         getActivity().runOnUiThread(() -> {
-            try {
-                ensurePlayer();
-                videoContainer.setVisibility(View.VISIBLE);
-                closePfd();
-                activePfd = getContext().getContentResolver().openFileDescriptor(uri, "r");
-                if (activePfd == null) {
-                    call.reject("Unable to open selected video file");
-                    return;
-                }
-                Media media = new Media(libVlc, activePfd.getFileDescriptor());
-                media.setHWDecoderEnabled(true, false);
-                mediaPlayer.setMedia(media);
-                media.release();
-                mediaPlayer.play();
-                mediaPlayer.pause();
+            ensureNativeContainer();
+            // Show & measure container BEFORE attachViews/play so SurfaceView never renders 0x0 black
+            videoContainer.setVisibility(View.VISIBLE);
+            videoContainer.requestLayout();
+            videoContainer.post(() -> startMediaFromUri(true));
 
-                JSObject res = new JSObject();
-                res.put("title", fileName);
-                call.resolve(res);
-            } catch (Exception ex) {
-                call.reject("Could not load video in LibVLC: " + ex.getMessage());
+            JSObject res = new JSObject();
+            res.put("title", fileName);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void syncOverlayState(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            boolean micOn = Boolean.TRUE.equals(call.getBoolean("micOn", false));
+            boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+            boolean partnerSpeaking = Boolean.TRUE.equals(call.getBoolean("partnerSpeaking", false));
+            int unreadCount = call.getInt("unreadCount", 0);
+            JSArray msgs = call.getArray("messages");
+
+            if (micPillBtn != null) {
+                if (!micOn) {
+                    micPillBtn.setText("Mic Off");
+                    micPillBtn.setBackground(roundedBg(Color.parseColor("#CC1E1038"), 16, Color.parseColor("#66FFFFFF")));
+                    if (micOffBtn != null) micOffBtn.setVisibility(View.GONE);
+                } else if (muted) {
+                    micPillBtn.setText(partnerSpeaking ? "Muted (Partner Talking)" : "Mic Muted");
+                    micPillBtn.setBackground(roundedBg(Color.parseColor("#CC78350F"), 16, Color.parseColor("#88FBBF24")));
+                    if (micOffBtn != null) micOffBtn.setVisibility(View.VISIBLE);
+                } else {
+                    micPillBtn.setText(partnerSpeaking ? "Mic Live (Talking)" : "Mic Live");
+                    micPillBtn.setBackground(roundedBg(Color.parseColor("#CC065F46"), 16, Color.parseColor("#8834D399")));
+                    if (micOffBtn != null) micOffBtn.setVisibility(View.VISIBLE);
+                }
             }
+
+            if (chatPillBtn != null) {
+                chatPillBtn.setText(unreadCount > 0 ? "Chat (" + unreadCount + ")" : "Chat");
+            }
+
+            if (chatMessagesList != null && msgs != null) {
+                chatMessagesList.removeAllViews();
+                String latestPartnerId = null;
+                String latestPartnerPreview = null;
+
+                for (int i = 0; i < msgs.length(); i++) {
+                    JSONObject item = msgs.optJSONObject(i);
+                    if (item == null) continue;
+                    String id = item.optString("id", "");
+                    String sender = item.optString("sender", "Partner");
+                    String body = item.optString("body", "");
+                    boolean isSelf = item.optBoolean("isSelf", false);
+
+                    TextView row = new TextView(getContext());
+                    row.setText((isSelf ? "You: " : sender + ": ") + body);
+                    row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    row.setTextColor(isSelf ? Color.parseColor("#BAE6FD") : Color.parseColor("#FBCFE8"));
+                    row.setPadding(dp(8), dp(4), dp(8), dp(4));
+                    row.setBackground(roundedBg(
+                        Color.parseColor(isSelf ? "#330284C7" : "#33EC4899"),
+                        10,
+                        0
+                    ));
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    );
+                    rlp.setMargins(0, 0, 0, dp(4));
+                    chatMessagesList.addView(row, rlp);
+
+                    if (!isSelf) {
+                        latestPartnerId = id;
+                        latestPartnerPreview = sender + ": " + body;
+                    }
+                }
+
+                if (chatScrollView != null && chatPopupOpen) {
+                    chatScrollView.post(() -> chatScrollView.fullScroll(View.FOCUS_DOWN));
+                }
+
+                if (isFullscreen && !chatPopupOpen && latestPartnerId != null
+                    && !latestPartnerId.equals(lastSeenToastMsgId)
+                    && chatToastBanner != null) {
+                    lastSeenToastMsgId = latestPartnerId;
+                    chatToastBanner.setText(latestPartnerPreview);
+                    chatToastBanner.setVisibility(View.VISIBLE);
+                    uiHandler.removeCallbacks(hideToastTask);
+                    uiHandler.postDelayed(hideToastTask, 4000L);
+                }
+            }
+            call.resolve();
         });
     }
 
@@ -454,15 +873,22 @@ public class TogetherLibVlcPlugin extends Plugin {
     @PluginMethod
     public void closePlayer(PluginCall call) {
         getActivity().runOnUiThread(() -> {
+            uiHandler.removeCallbacks(voutFallbackTask);
+            uiHandler.removeCallbacks(hideOverlayTask);
+            uiHandler.removeCallbacks(hideToastTask);
             if (isFullscreen) {
                 applyFullscreenUi(false);
             }
             if (mediaPlayer != null) {
                 mediaPlayer.stop();
             }
+            if (loadingBadge != null) {
+                loadingBadge.setVisibility(View.GONE);
+            }
             if (videoContainer != null) {
                 videoContainer.setVisibility(View.GONE);
             }
+            activeUri = null;
             bridge.getWebView().setVisibility(View.VISIBLE);
             setKeepScreenOn(false);
             closePfd();
@@ -472,6 +898,7 @@ public class TogetherLibVlcPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
         if (mediaPlayer != null) {
             mediaPlayer.detachViews();
             mediaPlayer.release();

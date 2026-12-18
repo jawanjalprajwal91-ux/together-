@@ -619,7 +619,7 @@ export function PrivateSpace({
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 z-10 max-w-5xl w-full mx-auto">
+      <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-5xl w-full mx-auto">
         {/* Top Room Header */}
         <header className="love-card rounded-3xl p-4 sm:p-5 mb-6 flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
@@ -1043,9 +1043,16 @@ export function PrivateSpace({
               chatLoading={chatLoading}
               partnerTyping={partnerTyping}
               unreadCount={unreadCount}
+              micOn={voice.micOn}
+              muted={voice.muted}
+              partnerSpeaking={Boolean(voice.partnerVoice.micOn && !voice.partnerVoice.muted)}
+              onTurnMicOn={() => void voice.turnMicOn()}
+              onTurnMicOff={voice.turnMicOff}
+              onToggleMute={voice.toggleMute}
               onSendMessage={handleSendMessage}
               onTypingChange={handleTypingChange}
               onMarkChatRead={markChatAsRead}
+              onOpenPhoneVideo={() => setActiveTab('vlc')}
               onSavedToHistory={refreshExtras}
             />
           )}
@@ -1071,6 +1078,16 @@ export function PrivateSpace({
               roomId={room.id}
               partner={partnerMember}
               socket={socket}
+              messages={messages}
+              unreadCount={unreadCount}
+              micOn={voice.micOn}
+              muted={voice.muted}
+              partnerSpeaking={Boolean(voice.partnerVoice.micOn && !voice.partnerVoice.muted)}
+              onTurnMicOn={() => void voice.turnMicOn()}
+              onTurnMicOff={voice.turnMicOff}
+              onToggleMute={voice.toggleMute}
+              onSendMessage={handleSendMessage}
+              onMarkChatRead={markChatAsRead}
               onOpenMovieRoom={() => setActiveTab('watch')}
             />
           )}

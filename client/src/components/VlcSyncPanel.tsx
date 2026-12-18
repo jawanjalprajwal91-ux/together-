@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { getServerBaseUrl, isCapacitorNative } from '../utils/serverConfig';
-import type { RoomMember, User, VlcBridgePeerState } from '../types';
+import type { RoomMember, User, VlcBridgePeerState, ChatMessage } from '../types';
 
 interface TogetherLibVlcPluginInterface {
   pickAndLoadMedia(): Promise<{ title: string }>;
@@ -30,9 +30,20 @@ interface TogetherLibVlcPluginInterface {
   seekTo(opts: { positionSec: number }): Promise<void>;
   toggleFullscreen(): Promise<{ fullscreen: boolean }>;
   closePlayer(): Promise<void>;
+  syncOverlayState(opts: {
+    micOn: boolean;
+    muted: boolean;
+    partnerSpeaking: boolean;
+    unreadCount: number;
+    messages: { id: string; sender: string; body: string; isSelf: boolean }[];
+  }): Promise<void>;
   addListener(
     eventName: 'vlcState',
     cb: (data: { state: 'playing' | 'paused' | 'stopped'; positionSec: number; durationSec: number }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'vlcUiAction',
+    cb: (data: { action: 'toggleMic' | 'turnMicOff' | 'sendChat' | 'markChatRead' | 'videoError'; body?: string }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -43,6 +54,16 @@ interface VlcSyncPanelProps {
   roomId: string;
   partner?: RoomMember;
   socket: Socket | null;
+  messages: ChatMessage[];
+  unreadCount: number;
+  micOn: boolean;
+  muted: boolean;
+  partnerSpeaking: boolean;
+  onTurnMicOn: () => void;
+  onTurnMicOff: () => void;
+  onToggleMute: () => void;
+  onSendMessage: (body: string, kind: 'text' | 'goodnight') => Promise<void>;
+  onMarkChatRead: () => void;
   onOpenMovieRoom: () => void;
 }
 
@@ -120,7 +141,23 @@ function VlcPeerCard({
   );
 }
 
-export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }: VlcSyncPanelProps) {
+export function VlcSyncPanel({
+  user,
+  roomId,
+  partner,
+  socket,
+  messages,
+  unreadCount,
+  micOn,
+  muted,
+  partnerSpeaking,
+  onTurnMicOn,
+  onTurnMicOff,
+  onToggleMute,
+  onSendMessage,
+  onMarkChatRead,
+  onOpenMovieRoom,
+}: VlcSyncPanelProps) {
   const isNativeAndroid = isCapacitorNative();
   const isDesktopApp = Boolean(typeof window !== 'undefined' && window.togetherDesktop?.isDesktopApp);
   const isAndroidBrowser = !isNativeAndroid && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
@@ -144,6 +181,22 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
   const lastHeartbeatRef = useRef(0);
   const androidTitleRef = useRef<string | null>(null);
   androidTitleRef.current = androidVlcTitle;
+  const overlayCallbacksRef = useRef({
+    micOn,
+    onTurnMicOn,
+    onTurnMicOff,
+    onToggleMute,
+    onSendMessage,
+    onMarkChatRead,
+  });
+  overlayCallbacksRef.current = {
+    micOn,
+    onTurnMicOn,
+    onTurnMicOff,
+    onToggleMute,
+    onSendMessage,
+    onMarkChatRead,
+  };
 
   useEffect(() => {
     api
@@ -217,6 +270,49 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
       void handle?.remove();
     };
   }, [isNativeAndroid, socket]);
+
+  // Listen for native fullscreen Mic + Chat overlay actions & keep native overlay synced
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void TogetherLibVlc.addListener('vlcUiAction', (data) => {
+      const cb = overlayCallbacksRef.current;
+      if (data.action === 'toggleMic') {
+        if (!cb.micOn) cb.onTurnMicOn();
+        else cb.onToggleMute();
+      } else if (data.action === 'turnMicOff') {
+        cb.onTurnMicOff();
+      } else if (data.action === 'markChatRead') {
+        cb.onMarkChatRead();
+      } else if (data.action === 'sendChat' && data.body) {
+        void cb.onSendMessage(data.body, 'text');
+      } else if (data.action === 'videoError' && data.body) {
+        setFeedback(data.body);
+      }
+    }).then((h) => {
+      handle = h;
+    });
+    return () => {
+      void handle?.remove();
+    };
+  }, [isNativeAndroid]);
+
+  useEffect(() => {
+    if (!isNativeAndroid || !androidVlcTitle) return;
+    const recent = messages.slice(-20).map((m) => ({
+      id: m.id,
+      sender: m.senderId === user.id ? 'You' : partner?.name || 'Partner',
+      body: m.body,
+      isSelf: m.senderId === user.id,
+    }));
+    void TogetherLibVlc.syncOverlayState({
+      micOn,
+      muted,
+      partnerSpeaking,
+      unreadCount,
+      messages: recent,
+    }).catch(() => undefined);
+  }, [isNativeAndroid, androidVlcTitle, messages, unreadCount, micOn, muted, partnerSpeaking, user.id, partner?.name]);
 
   // Apply incoming vlc:sync to Android LibVLC when active
   useEffect(() => {
@@ -364,17 +460,17 @@ export function VlcSyncPanel({ user, roomId, partner, socket, onOpenMovieRoom }:
     try {
       const res = await TogetherLibVlc.pickAndLoadMedia();
       setAndroidVlcTitle(res.title);
-      setAndroidVlcState('paused');
+      setAndroidVlcState('playing');
       setAndroidVlcPos(0);
       socket?.emit('vlc:event', {
         source: 'android_libvlc',
-        action: 'media',
-        state: 'paused',
+        action: 'play',
+        state: 'playing',
         positionSec: 0,
         durationSec: 0,
         mediaTitle: res.title,
       });
-      setFeedback(`Loaded "${res.title}" in built-in Android LibVLC!`);
+      setFeedback(`Playing "${res.title}" — tap Fullscreen to watch in landscape with live Chat & Mic!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Canceled';
       if (!msg.includes('No video selected')) {
