@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { motion } from 'framer-motion';
 import { Lock, Sparkles, ArrowRight, Eye, EyeOff, Server } from 'lucide-react';
 import { api } from '../api';
 import { getServerBaseUrl, isCapacitorNative, setServerBaseUrl } from '../utils/serverConfig';
@@ -50,12 +49,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
   return (
     <div className="relative min-h-screen flex items-center justify-center p-4 sm:p-6 overflow-hidden">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.22, ease: 'easeOut' }}
-        className="w-full max-w-md love-card glow-ring rounded-3xl p-6 sm:p-8 relative z-10"
-      >
+      <div className="w-full max-w-md love-card glow-ring rounded-3xl p-6 sm:p-8 relative z-10">
         <div className="flex flex-col items-center text-center mb-7">
           <img
             src="/icon.svg"
@@ -110,11 +104,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === 'register' && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              className="space-y-4"
-            >
+            <div className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
                   Your Display Name
@@ -175,7 +165,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                   </div>
                 </div>
               </div>
-            </motion.div>
+            </div>
           )}
 
           <div>
@@ -264,7 +254,7 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             </div>
           )}
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

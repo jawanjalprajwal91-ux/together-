@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
 import {
   CalendarHeart,
   CheckCircle2,
@@ -158,12 +157,7 @@ export function JournalPanel({
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      className="space-y-6"
-    >
+    <div className="space-y-6">
       {/* Together Counter Hero */}
       <section className="glass-panel rounded-3xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 relative overflow-hidden">
         <div className="flex items-center gap-4">
@@ -604,6 +598,6 @@ export function JournalPanel({
           </div>
         </div>
       )}
-    </motion.div>
+    </div>
   );
 }

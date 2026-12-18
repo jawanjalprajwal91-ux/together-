@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { registerPlugin } from '@capacitor/core';
 import type { Socket } from 'socket.io-client';
 import {
   Check,
@@ -21,33 +20,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { getServerBaseUrl, isCapacitorNative } from '../utils/serverConfig';
+import { TogetherLibVlc } from '../utils/togetherLibVlc';
 import type { RoomMember, User, VlcBridgePeerState, ChatMessage } from '../types';
-
-interface TogetherLibVlcPluginInterface {
-  pickAndLoadMedia(): Promise<{ title: string }>;
-  play(): Promise<void>;
-  pause(): Promise<void>;
-  seekTo(opts: { positionSec: number }): Promise<void>;
-  toggleFullscreen(): Promise<{ fullscreen: boolean }>;
-  closePlayer(): Promise<void>;
-  syncOverlayState(opts: {
-    micOn: boolean;
-    muted: boolean;
-    partnerSpeaking: boolean;
-    unreadCount: number;
-    messages: { id: string; sender: string; body: string; isSelf: boolean }[];
-  }): Promise<void>;
-  addListener(
-    eventName: 'vlcState',
-    cb: (data: { state: 'playing' | 'paused' | 'stopped'; positionSec: number; durationSec: number }) => void
-  ): Promise<{ remove: () => Promise<void> }>;
-  addListener(
-    eventName: 'vlcUiAction',
-    cb: (data: { action: 'toggleMic' | 'turnMicOff' | 'sendChat' | 'markChatRead' | 'videoError'; body?: string }) => void
-  ): Promise<{ remove: () => Promise<void> }>;
-}
-
-const TogetherLibVlc = registerPlugin<TogetherLibVlcPluginInterface>('TogetherLibVlc');
 
 interface VlcSyncPanelProps {
   user: User;
@@ -109,7 +83,7 @@ function VlcPeerCard({
               : 'bg-white/5 text-slate-400 border border-white/10'
           }`}
         >
-          <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+          <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-slate-500'}`} />
           {connected ? 'VLC Connected' : 'Not Connected'}
         </span>
       </div>

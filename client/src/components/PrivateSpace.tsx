@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import type { Socket } from 'socket.io-client';
 import {
   Bell,
@@ -123,7 +122,7 @@ function MemberCard({ member, fallbackLabel }: { member?: RoomMember; fallbackLa
             : 'bg-white/5 text-slate-400 border border-white/10'
         }`}
       >
-        <span className={`h-1.5 w-1.5 rounded-full ${member.isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+        <span className={`h-1.5 w-1.5 rounded-full ${member.isOnline ? 'bg-emerald-400' : 'bg-slate-500'}`} />
         {member.isOnline ? 'Online' : 'Offline'}
       </span>
     </div>
@@ -498,48 +497,43 @@ export function PrivateSpace({
   const navItems: { id: ActiveTab; label: string; icon: typeof Home; badge?: string; unread?: number }[] = [
     { id: 'room', label: 'Home', icon: Home },
     { id: 'chat', label: 'Chat', icon: MessageCircleHeart, unread: unreadCount },
-    { id: 'watch', label: 'Watch', icon: Film },
-    { id: 'vlc', label: isNativeApp ? 'Phone Video' : 'VLC Sync', icon: MonitorPlay },
+    { id: 'watch', label: 'Watch Movie', icon: Film },
+    ...(isNativeApp ? [] : [{ id: 'vlc' as const, label: 'VLC Sync', icon: MonitorPlay }]),
     { id: 'journal', label: 'Memories', icon: CalendarHeart },
     { id: 'profile', label: 'Settings', icon: SlidersHorizontal },
   ];
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#07040f] bg-[radial-gradient(ellipse_at_top_left,_rgba(168,85,247,0.16),_transparent_50%)] relative overflow-hidden pb-20 md:pb-0">
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#07040f] relative overflow-x-hidden pb-20 md:pb-0">
 
       {/* In-app Chat Notification Toast */}
-      <AnimatePresence>
-        {chatToast && (
-          <motion.div
-            initial={{ opacity: 0, y: -16, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -16, scale: 0.96 }}
-            className="fixed top-4 right-4 z-50 max-w-xs w-full glass-panel glow-ring rounded-2xl p-3.5 flex items-start justify-between gap-3 cursor-pointer"
-            onClick={() => {
-              setActiveTab('chat');
-              markChatAsRead();
+      {chatToast && (
+        <div
+          className="fixed top-4 right-4 z-50 max-w-xs w-full glass-panel glow-ring rounded-2xl p-3.5 flex items-start justify-between gap-3 cursor-pointer"
+          onClick={() => {
+            setActiveTab('chat');
+            markChatAsRead();
+          }}
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-pink-200">
+              {chatToast.kind === 'goodnight' ? `🌙 Goodnight from ${chatToast.sender}` : chatToast.sender}
+            </p>
+            <p className="text-xs text-slate-200 truncate mt-0.5">{chatToast.body}</p>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setChatToast(null);
             }}
+            className="text-slate-400 hover:text-white p-0.5"
+            aria-label="Dismiss notification"
           >
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-pink-200">
-                {chatToast.kind === 'goodnight' ? `🌙 Goodnight from ${chatToast.sender}` : chatToast.sender}
-              </p>
-              <p className="text-xs text-slate-200 truncate mt-0.5">{chatToast.body}</p>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setChatToast(null);
-              }}
-              className="text-slate-400 hover:text-white p-0.5"
-              aria-label="Dismiss notification"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:justify-between border-r border-white/10 bg-[#0b0618]/95 p-5 shrink-0 z-10">
@@ -698,8 +692,9 @@ export function PrivateSpace({
                 type="button"
                 onClick={() => {
                   const goToVlc =
+                    !isNativeApp &&
                     movieInvite.source === 'vlc' &&
-                    (Boolean(window.togetherDesktop?.isDesktopApp) || isCapacitorNative());
+                    Boolean(window.togetherDesktop?.isDesktopApp);
                   setWatchPrefillTitle(movieInvite.title);
                   setActiveTab(goToVlc ? 'vlc' : 'watch');
                   setMovieInvite(null);
@@ -752,17 +747,19 @@ export function PrivateSpace({
                   <button
                     type="button"
                     onClick={() => setActiveTab('watch')}
-                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-semibold text-white cursor-pointer"
                   >
-                    Watch Link / Timer
+                    Open Watch Movie
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('vlc')}
-                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    {isNativeApp ? 'Play Phone Video' : 'Open VLC Sync'}
-                  </button>
+                  {!isNativeApp && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('vlc')}
+                      className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Open VLC Sync
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs text-slate-200/90">
@@ -773,15 +770,15 @@ export function PrivateSpace({
                   </p>
                 </div>
                 <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
-                  <span className="font-bold text-purple-300">2. Pick Your Movie</span>
+                  <span className="font-bold text-purple-300">2. Tap Watch Movie</span>
                   <p className="text-[11px] text-slate-300/80 mt-0.5">
-                    Use <strong>Watch</strong> for video links/MP4s or <strong>{isNativeApp ? 'Phone Video' : 'VLC Sync'}</strong> for MKV/saved files.
+                    Pick any movie, video or series file from your phone or paste a link — opens in horizontal fullscreen.
                   </p>
                 </div>
                 <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
-                  <span className="font-bold text-sky-300">3. Talk &amp; Go Fullscreen</span>
+                  <span className="font-bold text-sky-300">3. Talk &amp; Chat Inside</span>
                   <p className="text-[11px] text-slate-300/80 mt-0.5">
-                    Tap the Mic above anytime, hit Play, and tap Fullscreen to watch smoothly together.
+                    Tap the screen while watching to toggle Mic and open the floating Chat pop-up anytime.
                   </p>
                 </div>
               </div>

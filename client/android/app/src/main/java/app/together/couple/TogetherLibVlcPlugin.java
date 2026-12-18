@@ -4,8 +4,10 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -17,6 +19,7 @@ import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -48,22 +51,21 @@ import org.json.JSONObject;
 import org.videolan.libvlc.LibVLC;
 import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
-import org.videolan.libvlc.util.VLCVideoLayout;
+import org.videolan.libvlc.interfaces.IVLCVout;
 
 import java.util.ArrayList;
 
 /**
- * Embedded LibVLC player plugin for TOGETHER Android APK.
- * Plays local MKV/MP4/HEVC/AC3 videos directly inside the app with:
- * - Guaranteed non-zero Surface sizing before attach & hardware->software auto fallback
- * - Programmatic Play / Pause / Seek / Timestamp sync
- * - Landscape immersive fullscreen with floating Chat pop-up & live Mic toggle
+ * Embedded LibVLC TextureView player plugin for TOGETHER Android APK.
+ * Uses TextureView (instead of SurfaceView) so WebView/Window layers never cover video frames black.
+ * Supports both local phone videos (MKV/MP4/HEVC) and direct video URLs in horizontal fullscreen
+ * with live floating Chat pop-up and Mic controls.
  */
 @CapacitorPlugin(name = "TogetherLibVlc")
 public class TogetherLibVlcPlugin extends Plugin {
     private LibVLC libVlc;
     private MediaPlayer mediaPlayer;
-    private VLCVideoLayout videoLayout;
+    private TextureView videoTextureView;
     private FrameLayout videoContainer;
     private LinearLayout rootColumn;
 
@@ -90,6 +92,25 @@ public class TogetherLibVlcPlugin extends Plugin {
     private boolean currentUseHw = true;
     private String lastSeenToastMsgId = "";
 
+    private boolean surfaceReady = false;
+    private boolean pendingStart = false;
+    private int surfaceW = 0;
+    private int surfaceH = 0;
+
+    private int vidW = 0;
+    private int vidH = 0;
+    private int vidVisW = 0;
+    private int vidVisH = 0;
+    private int vidSarNum = 1;
+    private int vidSarDen = 1;
+
+    private Uri activeUri;
+    private String activeUrl;
+    private AssetFileDescriptor activeAfd;
+    private ParcelFileDescriptor activePfd;
+    private boolean layoutAttached = false;
+    private long lastTimeEmitMs = 0L;
+
     private final Runnable hideOverlayTask = () -> {
         if (!isFullscreen || chatPopupOpen) return;
         if (chatInput != null && chatInput.hasFocus()) return;
@@ -101,15 +122,11 @@ public class TogetherLibVlcPlugin extends Plugin {
         if (chatToastBanner != null) chatToastBanner.setVisibility(View.GONE);
     };
 
-    private Uri activeUri;
-    private ParcelFileDescriptor activePfd;
-    private boolean layoutAttached = false;
-    private long lastTimeEmitMs = 0L;
-
     private final Runnable voutFallbackTask = () -> {
-        if (mediaPlayer != null && !hasRenderedVout && currentUseHw && !triedSoftwareFallback && activeUri != null) {
+        if (mediaPlayer != null && !hasRenderedVout && currentUseHw && !triedSoftwareFallback
+            && (activeUri != null || activeUrl != null)) {
             triedSoftwareFallback = true;
-            uiHandler.post(() -> startMediaFromUri(false));
+            uiHandler.post(() -> startMediaNow(false));
         }
     };
 
@@ -211,6 +228,40 @@ public class TogetherLibVlcPlugin extends Plugin {
         emitState(mediaPlayer.isPlaying() ? "playing" : "paused");
     }
 
+    private void applyVideoAspectLayout() {
+        if (videoContainer == null || videoTextureView == null) return;
+        int cw = videoContainer.getWidth();
+        int ch = videoContainer.getHeight();
+        if (cw <= 0 || ch <= 0) return;
+
+        int targetW = cw;
+        int targetH = ch;
+
+        if (vidVisW > 0 && vidVisH > 0) {
+            double dar;
+            if (vidSarNum == vidSarDen || vidSarDen <= 0) {
+                dar = (double) vidVisW / (double) vidVisH;
+            } else {
+                double vw = vidVisW * (double) vidSarNum / (double) vidSarDen;
+                dar = vw / (double) vidVisH;
+            }
+            double car = (double) cw / (double) ch;
+            if (car < dar) {
+                targetW = cw;
+                targetH = Math.max(1, (int) Math.round(cw / dar));
+            } else {
+                targetH = ch;
+                targetW = Math.max(1, (int) Math.round(ch * dar));
+            }
+        }
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER);
+        videoTextureView.setLayoutParams(lp);
+        if (mediaPlayer != null && mediaPlayer.getVLCVout().areViewsAttached()) {
+            mediaPlayer.getVLCVout().setWindowSize(targetW, targetH);
+        }
+    }
+
     private void applyFullscreenUi(boolean fullscreen) {
         isFullscreen = fullscreen;
         Activity activity = getActivity();
@@ -270,12 +321,8 @@ public class TogetherLibVlcPlugin extends Plugin {
             if (topRightPills != null) topRightPills.setVisibility(View.GONE);
             if (chatToastBanner != null) chatToastBanner.setVisibility(View.GONE);
         }
-        videoContainer.post(() -> {
-            if (mediaPlayer != null && videoLayout != null) {
-                mediaPlayer.setScale(0);
-                mediaPlayer.setAspectRatio(null);
-            }
-        });
+        emitUiAction("fullscreenChanged", fullscreen ? "true" : "false");
+        videoContainer.post(this::applyVideoAspectLayout);
     }
 
     private void ensureNativeContainer() {
@@ -305,17 +352,66 @@ public class TogetherLibVlcPlugin extends Plugin {
         videoContainer = new FrameLayout(getContext());
         videoContainer.setBackgroundColor(Color.BLACK);
         videoContainer.setVisibility(View.GONE);
+        videoContainer.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+            if ((right - left) != (oldR - oldL) || (bottom - top) != (oldB - oldT)) {
+                videoContainer.post(this::applyVideoAspectLayout);
+            }
+        });
 
-        videoLayout = new VLCVideoLayout(getContext());
+        videoTextureView = new TextureView(getContext());
+        videoTextureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                surfaceReady = true;
+                surfaceW = width;
+                surfaceH = height;
+                if (pendingStart) {
+                    pendingStart = false;
+                    startMediaNow(true);
+                } else if (mediaPlayer != null) {
+                    attachVout();
+                    applyVideoAspectLayout();
+                }
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                surfaceW = width;
+                surfaceH = height;
+                if (mediaPlayer != null && mediaPlayer.getVLCVout().areViewsAttached()) {
+                    mediaPlayer.getVLCVout().setWindowSize(width, height);
+                }
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                surfaceReady = false;
+                if (mediaPlayer != null && mediaPlayer.getVLCVout().areViewsAttached()) {
+                    mediaPlayer.getVLCVout().detachViews();
+                }
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+                if (!hasRenderedVout) {
+                    hasRenderedVout = true;
+                    uiHandler.removeCallbacks(voutFallbackTask);
+                    if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
+                }
+            }
+        });
+
         videoContainer.addView(
-            videoLayout,
+            videoTextureView,
             new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
             )
         );
 
-        // Centered loading indicator until first video frame renders
+        // Centered loading indicator until first rendered video frame arrives
         loadingBadge = new TextView(getContext());
         loadingBadge.setText("Loading video...");
         loadingBadge.setTextColor(Color.WHITE);
@@ -418,7 +514,6 @@ public class TogetherLibVlcPlugin extends Plugin {
         chatScrollView.addView(chatMessagesList);
         chatPopupCard.addView(chatScrollView, scrollLp);
 
-        // Quick 1-tap reaction emojis
         LinearLayout emojiRow = new LinearLayout(getContext());
         emojiRow.setOrientation(LinearLayout.HORIZONTAL);
         String[] quickEmojis = new String[]{"\u2764\uFE0F", "\uD83D\uDE02", "\uD83E\uDD70", "\uD83C\uDF7F", "\uD83C\uDF19"};
@@ -536,7 +631,7 @@ public class TogetherLibVlcPlugin extends Plugin {
                 }
             }
         };
-        videoLayout.setOnClickListener(toggleOverlay);
+        videoTextureView.setOnClickListener(toggleOverlay);
         videoContainer.setOnClickListener(toggleOverlay);
 
         int width = Math.min(
@@ -565,19 +660,40 @@ public class TogetherLibVlcPlugin extends Plugin {
         emitUiAction("sendChat", text);
     }
 
+    private void attachVout() {
+        if (mediaPlayer == null || videoTextureView == null || !surfaceReady) return;
+        IVLCVout vout = mediaPlayer.getVLCVout();
+        if (!vout.areViewsAttached()) {
+            vout.setVideoView(videoTextureView);
+            vout.attachViews((vout1, width, height, visibleWidth, visibleHeight, sarNum, sarDen) -> {
+                vidW = width;
+                vidH = height;
+                vidVisW = visibleWidth;
+                vidVisH = visibleHeight;
+                vidSarNum = sarNum;
+                vidSarDen = sarDen;
+                uiHandler.post(this::applyVideoAspectLayout);
+            });
+        }
+        int w = surfaceW > 0 ? surfaceW : videoTextureView.getWidth();
+        int h = surfaceH > 0 ? surfaceH : videoTextureView.getHeight();
+        if (w > 0 && h > 0) {
+            vout.setWindowSize(w, h);
+        }
+    }
+
     private void ensurePlayer() {
         ensureNativeContainer();
         if (libVlc == null) {
             ArrayList<String> options = new ArrayList<>();
             options.add("--aout=opensles");
             options.add("--audio-time-stretch");
+            options.add("--network-caching=1200");
             libVlc = new LibVLC(getContext(), options);
         }
         if (mediaPlayer == null) {
             mediaPlayer = new MediaPlayer(libVlc);
-            mediaPlayer.attachViews(videoLayout, null, false, false);
-            mediaPlayer.setScale(0);
-            mediaPlayer.setAspectRatio(null);
+            mediaPlayer.setVideoScale(MediaPlayer.ScaleType.SURFACE_BEST_FIT);
             mediaPlayer.setEventListener(event -> {
                 if (event.type == MediaPlayer.Event.Vout && event.getVoutCount() > 0) {
                     hasRenderedVout = true;
@@ -586,17 +702,17 @@ public class TogetherLibVlcPlugin extends Plugin {
                         if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
                     });
                 } else if (event.type == MediaPlayer.Event.EncounteredError) {
-                    if (currentUseHw && !triedSoftwareFallback && activeUri != null) {
+                    if (currentUseHw && !triedSoftwareFallback && (activeUri != null || activeUrl != null)) {
                         triedSoftwareFallback = true;
-                        uiHandler.post(() -> startMediaFromUri(false));
+                        uiHandler.post(() -> startMediaNow(false));
                     } else {
                         uiHandler.post(() -> {
                             if (loadingBadge != null) {
-                                loadingBadge.setText("Cannot decode this video file.");
+                                loadingBadge.setText("Cannot decode this video.");
                                 loadingBadge.setVisibility(View.VISIBLE);
                             }
                         });
-                        emitUiAction("videoError", "Could not decode this video file.");
+                        emitUiAction("videoError", "Could not decode this video file or stream.");
                     }
                 } else if (event.type == MediaPlayer.Event.Playing) {
                     emitState("playing");
@@ -606,13 +722,14 @@ public class TogetherLibVlcPlugin extends Plugin {
                     emitState("stopped");
                 } else if (event.type == MediaPlayer.Event.TimeChanged) {
                     long now = System.currentTimeMillis();
-                    if (now - lastTimeEmitMs >= 300) {
+                    if (now - lastTimeEmitMs >= 900) {
                         lastTimeEmitMs = now;
                         emitState(mediaPlayer.isPlaying() ? "playing" : "paused");
                     }
                 }
             });
         }
+        attachVout();
     }
 
     private void emitState(String state) {
@@ -640,10 +757,17 @@ public class TogetherLibVlcPlugin extends Plugin {
             }
         } catch (Exception ignored) {
         }
-        return "Android Video";
+        return "Movie Video";
     }
 
-    private void closePfd() {
+    private void closeFds() {
+        if (activeAfd != null) {
+            try {
+                activeAfd.close();
+            } catch (Exception ignored) {
+            }
+            activeAfd = null;
+        }
         if (activePfd != null) {
             try {
                 activePfd.close();
@@ -653,15 +777,21 @@ public class TogetherLibVlcPlugin extends Plugin {
         }
     }
 
-    private void startMediaFromUri(boolean useHw) {
-        if (activeUri == null) return;
+    private void startMediaNow(boolean useHw) {
+        if (activeUri == null && activeUrl == null) return;
+        if (!surfaceReady) {
+            pendingStart = true;
+            return;
+        }
         try {
             currentUseHw = useHw;
             hasRenderedVout = false;
+            vidVisW = 0;
+            vidVisH = 0;
             uiHandler.removeCallbacks(voutFallbackTask);
 
             if (loadingBadge != null) {
-                loadingBadge.setText(useHw ? "Loading video..." : "Switching to compatibility decoder...");
+                loadingBadge.setText(useHw ? "Loading video..." : "Switching to compatibility mode...");
                 loadingBadge.setVisibility(View.VISIBLE);
             }
 
@@ -669,28 +799,38 @@ public class TogetherLibVlcPlugin extends Plugin {
             if (mediaPlayer.isPlaying()) {
                 mediaPlayer.stop();
             }
-            closePfd();
-            activePfd = getContext().getContentResolver().openFileDescriptor(activeUri, "r");
-            if (activePfd == null) {
-                if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
-                emitUiAction("videoError", "Unable to open selected video file.");
-                return;
+            closeFds();
+
+            Media media;
+            if (activeUri != null) {
+                activeAfd = getContext().getContentResolver().openAssetFileDescriptor(activeUri, "r");
+                if (activeAfd != null) {
+                    media = new Media(libVlc, activeAfd);
+                } else {
+                    activePfd = getContext().getContentResolver().openFileDescriptor(activeUri, "r");
+                    if (activePfd == null) {
+                        if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
+                        emitUiAction("videoError", "Unable to open selected video file.");
+                        return;
+                    }
+                    media = new Media(libVlc, activePfd.getFileDescriptor());
+                }
+            } else {
+                media = new Media(libVlc, Uri.parse(activeUrl));
             }
-            Media media = new Media(libVlc, activePfd.getFileDescriptor());
+
             media.setHWDecoderEnabled(useHw, false);
             mediaPlayer.setMedia(media);
             media.release();
-            mediaPlayer.setScale(0);
-            mediaPlayer.setAspectRatio(null);
             mediaPlayer.play();
             setKeepScreenOn(true);
 
             if (useHw) {
-                uiHandler.postDelayed(voutFallbackTask, 2200L);
+                uiHandler.postDelayed(voutFallbackTask, 2000L);
             }
         } catch (Exception ex) {
             if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
-            emitUiAction("videoError", "Could not load video: " + ex.getMessage());
+            emitUiAction("videoError", "Could not play video: " + ex.getMessage());
         }
     }
 
@@ -717,18 +857,45 @@ public class TogetherLibVlcPlugin extends Plugin {
         }
         String fileName = queryDisplayName(uri);
         activeUri = uri;
+        activeUrl = null;
         triedSoftwareFallback = false;
 
         getActivity().runOnUiThread(() -> {
             ensureNativeContainer();
-            // Show & measure container BEFORE attachViews/play so SurfaceView never renders 0x0 black
             videoContainer.setVisibility(View.VISIBLE);
-            videoContainer.requestLayout();
-            videoContainer.post(() -> startMediaFromUri(true));
+            applyFullscreenUi(true);
+            videoContainer.post(() -> {
+                if (surfaceReady) startMediaNow(true);
+                else pendingStart = true;
+            });
 
             JSObject res = new JSObject();
             res.put("title", fileName);
             call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void loadUrlMedia(PluginCall call) {
+        String url = call.getString("url", "").trim();
+        if (url.isEmpty()) {
+            call.reject("Missing video URL");
+            return;
+        }
+        boolean autoFullscreen = Boolean.TRUE.equals(call.getBoolean("autoFullscreen", true));
+        activeUri = null;
+        activeUrl = url;
+        triedSoftwareFallback = false;
+
+        getActivity().runOnUiThread(() -> {
+            ensureNativeContainer();
+            videoContainer.setVisibility(View.VISIBLE);
+            applyFullscreenUi(autoFullscreen);
+            videoContainer.post(() -> {
+                if (surfaceReady) startMediaNow(true);
+                else pendingStart = true;
+            });
+            call.resolve();
         });
     }
 
@@ -876,6 +1043,7 @@ public class TogetherLibVlcPlugin extends Plugin {
             uiHandler.removeCallbacks(voutFallbackTask);
             uiHandler.removeCallbacks(hideOverlayTask);
             uiHandler.removeCallbacks(hideToastTask);
+            pendingStart = false;
             if (isFullscreen) {
                 applyFullscreenUi(false);
             }
@@ -889,9 +1057,10 @@ public class TogetherLibVlcPlugin extends Plugin {
                 videoContainer.setVisibility(View.GONE);
             }
             activeUri = null;
+            activeUrl = null;
             bridge.getWebView().setVisibility(View.VISIBLE);
             setKeepScreenOn(false);
-            closePfd();
+            closeFds();
             call.resolve();
         });
     }
@@ -900,7 +1069,9 @@ public class TogetherLibVlcPlugin extends Plugin {
     protected void handleOnDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
         if (mediaPlayer != null) {
-            mediaPlayer.detachViews();
+            if (mediaPlayer.getVLCVout().areViewsAttached()) {
+                mediaPlayer.getVLCVout().detachViews();
+            }
             mediaPlayer.release();
             mediaPlayer = null;
         }
@@ -908,7 +1079,7 @@ public class TogetherLibVlcPlugin extends Plugin {
             libVlc.release();
             libVlc = null;
         }
-        closePfd();
+        closeFds();
         super.handleOnDestroy();
     }
 }

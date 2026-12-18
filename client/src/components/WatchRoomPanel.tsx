@@ -29,6 +29,7 @@ import {
 import { api } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { isCapacitorNative } from '../utils/serverConfig';
+import { TogetherLibVlc } from '../utils/togetherLibVlc';
 import type { ChatMessage, MoviePlaybackState, MovieSourceType, RoomMember, User } from '../types';
 
 const SAMPLE_CC_URL = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
@@ -104,7 +105,9 @@ export function WatchRoomPanel({
     updatedAt: null,
   });
 
-  const [sourceMode, setSourceMode] = useState<MovieSourceType>('url');
+  const isNativeAndroid = isCapacitorNative();
+  const [sourceMode, setSourceMode] = useState<MovieSourceType>(isNativeAndroid ? 'local' : 'url');
+  const [nativeTitle, setNativeTitle] = useState<string | null>(null);
   const [movieTitleInput, setMovieTitleInput] = useState(initialTitle);
   const [movieUrlInput, setMovieUrlInput] = useState('');
   const [watchPartyMins, setWatchPartyMins] = useState('120');
@@ -139,6 +142,27 @@ export function WatchRoomPanel({
   const fsHideTimerRef = useRef<number | null>(null);
   const suppressLocalUntilRef = useRef(0);
   const seqRef = useRef(0);
+  const lastTimeTickUiRef = useRef(0);
+  const nativeTitleRef = useRef<string | null>(null);
+  nativeTitleRef.current = nativeTitle;
+  const lastNativePosRef = useRef(0);
+  const lastNativeStateRef = useRef<'playing' | 'paused' | 'stopped'>('paused');
+  const overlayCallbacksRef = useRef({
+    micOn,
+    onTurnMicOn,
+    onTurnMicOff,
+    onToggleMute,
+    onSendMessage,
+    onMarkChatRead,
+  });
+  overlayCallbacksRef.current = {
+    micOn,
+    onTurnMicOn,
+    onTurnMicOff,
+    onToggleMute,
+    onSendMessage,
+    onMarkChatRead,
+  };
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
 
@@ -166,7 +190,7 @@ export function WatchRoomPanel({
         if (!active) return;
         setPlayback(initial);
         if (initial.title) setMovieTitleInput(initial.title);
-        if (initial.sourceType === 'url' || initial.sourceType === 'local' || initial.sourceType === 'watchparty') {
+        if ((initial.title || initial.mediaUrl) && (initial.sourceType === 'url' || initial.sourceType === 'local' || initial.sourceType === 'watchparty')) {
           setSourceMode(initial.sourceType);
         }
         if (initial.mediaUrl) setMovieUrlInput(initial.mediaUrl);
@@ -251,10 +275,9 @@ export function WatchRoomPanel({
     }
   }, [fsChatOpen, onMarkChatRead]);
 
-  // Apply incoming synchronized playback state to HTML5 <video> safely without triggering bounce loops
+  // Apply incoming synchronized playback state to HTML5 <video> or Android Native TextureView safely
   const applyRemoteToVideo = useCallback(
     (next: MoviePlaybackState, serverTimestamp?: number) => {
-      const video = videoRef.current;
       let targetPos = next.positionSec || 0;
       if (next.status === 'playing' && serverTimestamp) {
         const latencySec = Math.max(0, Math.min(2.5, (Date.now() - serverTimestamp) / 1000));
@@ -264,6 +287,21 @@ export function WatchRoomPanel({
       setLocalPos(targetPos);
       if (next.durationSec > 0) setLocalDuration(next.durationSec);
 
+      if (isNativeAndroid && nativeTitleRef.current && next.sourceType !== 'watchparty') {
+        suppressLocalUntilRef.current = Date.now() + 900;
+        if (Math.abs(lastNativePosRef.current - targetPos) > 1.3) {
+          void TogetherLibVlc.seekTo({ positionSec: targetPos });
+          lastNativePosRef.current = targetPos;
+        }
+        if (next.status === 'playing' && lastNativeStateRef.current !== 'playing') {
+          void TogetherLibVlc.play();
+        } else if (next.status !== 'playing' && lastNativeStateRef.current === 'playing') {
+          void TogetherLibVlc.pause();
+        }
+        return;
+      }
+
+      const video = videoRef.current;
       if (!video || next.sourceType === 'watchparty') return;
 
       suppressLocalUntilRef.current = Date.now() + 800;
@@ -284,8 +322,95 @@ export function WatchRoomPanel({
         video.pause();
       }
     },
-    []
+    [isNativeAndroid]
   );
+
+  // Android Native LibVLC TextureView event listeners + live Chat/Mic fullscreen sync
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let stateHandle: { remove: () => Promise<void> } | null = null;
+    let uiHandle: { remove: () => Promise<void> } | null = null;
+
+    void TogetherLibVlc.addListener('vlcState', (data) => {
+      setLocalPos(data.positionSec);
+      if (data.durationSec > 0) setLocalDuration(data.durationSec);
+      if (data.state === 'playing' || data.state === 'paused') {
+        const nextStatus: 'playing' | 'paused' = data.state;
+        setPlayback((prev) => ({ ...prev, status: nextStatus, positionSec: data.positionSec }));
+      }
+      if (!nativeTitleRef.current || !socket?.connected) return;
+      if (Date.now() < suppressLocalUntilRef.current) {
+        lastNativePosRef.current = data.positionSec;
+        lastNativeStateRef.current = data.state;
+        return;
+      }
+
+      const prevState = lastNativeStateRef.current;
+      const prevPos = lastNativePosRef.current;
+      let action: 'play' | 'pause' | 'seek' | null = null;
+      if (data.state !== prevState && (data.state === 'playing' || data.state === 'paused')) {
+        action = data.state === 'playing' ? 'play' : 'pause';
+      } else if (Math.abs(data.positionSec - prevPos) > 2.2) {
+        action = 'seek';
+      }
+
+      lastNativePosRef.current = data.positionSec;
+      lastNativeStateRef.current = data.state;
+
+      if (action) {
+        seqRef.current += 1;
+        socket.emit('movie:control', {
+          action,
+          positionSec: data.positionSec,
+          durationSec: data.durationSec || 0,
+          seq: seqRef.current,
+          clientSentAt: Date.now(),
+        });
+      }
+    }).then((h) => {
+      stateHandle = h;
+    });
+
+    void TogetherLibVlc.addListener('vlcUiAction', (data) => {
+      const cb = overlayCallbacksRef.current;
+      if (data.action === 'toggleMic') {
+        if (!cb.micOn) cb.onTurnMicOn();
+        else cb.onToggleMute();
+      } else if (data.action === 'turnMicOff') {
+        cb.onTurnMicOff();
+      } else if (data.action === 'markChatRead') {
+        cb.onMarkChatRead();
+      } else if (data.action === 'sendChat' && data.body) {
+        void cb.onSendMessage(data.body, 'text');
+      } else if (data.action === 'videoError' && data.body) {
+        setVideoError(data.body);
+      }
+    }).then((h) => {
+      uiHandle = h;
+    });
+
+    return () => {
+      void stateHandle?.remove();
+      void uiHandle?.remove();
+    };
+  }, [isNativeAndroid, socket]);
+
+  useEffect(() => {
+    if (!isNativeAndroid || !nativeTitle) return;
+    const recent = messages.slice(-20).map((m) => ({
+      id: m.id,
+      sender: m.senderId === user.id ? 'You' : partner?.name || 'Partner',
+      body: m.body,
+      isSelf: m.senderId === user.id,
+    }));
+    void TogetherLibVlc.syncOverlayState({
+      micOn,
+      muted,
+      partnerSpeaking,
+      unreadCount,
+      messages: recent,
+    }).catch(() => undefined);
+  }, [isNativeAndroid, nativeTitle, messages, unreadCount, micOn, muted, partnerSpeaking, user.id, partner?.name]);
 
   // Socket listeners for Movie Room
   useEffect(() => {
@@ -457,14 +582,16 @@ export function WatchRoomPanel({
   function handleLoadMovieUrl(e: React.FormEvent) {
     e.preventDefault();
     if (!socket?.connected) return;
+    const url = movieUrlInput.trim();
+    const title = movieTitleInput.trim() || 'Shared Movie';
     setVideoError(null);
     setSyncNotice(null);
     socket.emit(
       'movie:load',
       {
-        title: movieTitleInput.trim() || 'Shared Movie',
+        title,
         sourceType: 'url',
-        mediaUrl: movieUrlInput.trim(),
+        mediaUrl: url,
         durationSec: 0,
       },
       (ack?: { ok: boolean; error?: string }) => {
@@ -473,6 +600,47 @@ export function WatchRoomPanel({
         }
       }
     );
+    if (isNativeAndroid && url) {
+      setNativeTitle(title);
+      void TogetherLibVlc.loadUrlMedia({ url, autoFullscreen: true }).catch((err) => {
+        setVideoError(err instanceof Error ? err.message : 'Could not open video URL.');
+      });
+    }
+  }
+
+  async function handlePickNativeAndroidMovie() {
+    setVideoError(null);
+    setSyncNotice(null);
+    try {
+      const res = await TogetherLibVlc.pickAndLoadMedia();
+      setNativeTitle(res.title);
+      setLocalFileName(res.title);
+      setMovieTitleInput(res.title);
+      setLocalPos(0);
+      socket?.emit('movie:load', {
+        title: res.title,
+        sourceType: 'local',
+        mediaUrl: '',
+        durationSec: 0,
+      });
+      socket?.emit('movie:control', {
+        action: 'play',
+        positionSec: 0,
+        durationSec: 0,
+        seq: ++seqRef.current,
+        clientSentAt: Date.now(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg && !msg.includes('No video selected')) {
+        setVideoError(msg);
+      }
+    }
+  }
+
+  async function handleCloseNativePlayer() {
+    await TogetherLibVlc.closePlayer().catch(() => undefined);
+    setNativeTitle(null);
   }
 
   function handlePickLocalFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -510,8 +678,16 @@ export function WatchRoomPanel({
   }
 
   function handlePlayPauseToggle() {
-    const video = videoRef.current;
     const isPlaying = playback.status === 'playing';
+    if (isNativeAndroid && nativeTitle) {
+      suppressLocalUntilRef.current = Date.now() + 900;
+      if (isPlaying) void TogetherLibVlc.pause();
+      else void TogetherLibVlc.play();
+      emitControl(isPlaying ? 'pause' : 'play', localPos);
+      return;
+    }
+
+    const video = videoRef.current;
     const currentPos =
       playback.sourceType === 'watchparty' ? localPos : video?.currentTime ?? localPos;
 
@@ -530,10 +706,18 @@ export function WatchRoomPanel({
     const dur =
       playback.sourceType === 'watchparty'
         ? playback.durationSec || Number(watchPartyMins) * 60
-        : videoRef.current?.duration || localDuration || 0;
-    const base = playback.sourceType === 'watchparty' ? localPos : videoRef.current?.currentTime ?? localPos;
+        : isNativeAndroid && nativeTitle
+          ? localDuration
+          : videoRef.current?.duration || localDuration || 0;
+    const base =
+      playback.sourceType === 'watchparty' || (isNativeAndroid && nativeTitle)
+        ? localPos
+        : videoRef.current?.currentTime ?? localPos;
     const target = Math.max(0, dur > 0 ? Math.min(dur, base + deltaSec) : base + deltaSec);
-    if (playback.sourceType !== 'watchparty' && videoRef.current) {
+    if (isNativeAndroid && nativeTitle && playback.sourceType !== 'watchparty') {
+      suppressLocalUntilRef.current = Date.now() + 900;
+      void TogetherLibVlc.seekTo({ positionSec: target });
+    } else if (playback.sourceType !== 'watchparty' && videoRef.current) {
       suppressLocalUntilRef.current = Date.now() + 800;
       videoRef.current.currentTime = target;
     }
@@ -542,7 +726,10 @@ export function WatchRoomPanel({
   }
 
   function handleScrub(targetSec: number) {
-    if (playback.sourceType !== 'watchparty' && videoRef.current) {
+    if (isNativeAndroid && nativeTitle && playback.sourceType !== 'watchparty') {
+      suppressLocalUntilRef.current = Date.now() + 900;
+      void TogetherLibVlc.seekTo({ positionSec: targetSec });
+    } else if (playback.sourceType !== 'watchparty' && videoRef.current) {
       suppressLocalUntilRef.current = Date.now() + 800;
       videoRef.current.currentTime = targetSec;
     }
@@ -552,13 +739,19 @@ export function WatchRoomPanel({
 
   function handleManualResync() {
     const currentPos =
-      playback.sourceType === 'watchparty' ? localPos : videoRef.current?.currentTime ?? localPos;
+      playback.sourceType === 'watchparty' || (isNativeAndroid && nativeTitle)
+        ? localPos
+        : videoRef.current?.currentTime ?? localPos;
     emitControl('resync', currentPos);
     setSyncNotice('Resynchronized both screens.');
     window.setTimeout(() => setSyncNotice(null), 2500);
   }
 
   async function toggleFullscreen() {
+    if (isNativeAndroid && nativeTitle && playback.sourceType !== 'watchparty') {
+      await TogetherLibVlc.toggleFullscreen();
+      return;
+    }
     const orient = screen.orientation as { lock?: (o: string) => Promise<void>; unlock?: () => void } | undefined;
     if (isFullscreen) {
       if (document.fullscreenElement) {
@@ -627,11 +820,18 @@ export function WatchRoomPanel({
       <section className="glass-panel rounded-3xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-1.5 p-1 rounded-2xl bg-black/40 border border-white/10">
-            {[
-              { id: 'url' as const, label: 'Video URL', icon: Globe },
-              { id: 'local' as const, label: 'Your Video File', icon: FolderOpen },
-              { id: 'watchparty' as const, label: 'Streaming Watch-Party', icon: Tv },
-            ].map((tab) => {
+            {(isNativeAndroid
+              ? [
+                  { id: 'local' as const, label: 'Phone Movie / Series', icon: FolderOpen },
+                  { id: 'url' as const, label: 'Video Link', icon: Globe },
+                  { id: 'watchparty' as const, label: 'App Timer', icon: Tv },
+                ]
+              : [
+                  { id: 'url' as const, label: 'Video URL', icon: Globe },
+                  { id: 'local' as const, label: 'Your Video File', icon: FolderOpen },
+                  { id: 'watchparty' as const, label: 'Streaming Watch-Party', icon: Tv },
+                ]
+            ).map((tab) => {
               const Icon = tab.icon;
               const active = sourceMode === tab.id;
               return (
@@ -710,13 +910,18 @@ export function WatchRoomPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setMovieTitleInput('Big Buck Bunny (Open Movie)');
+                  const title = 'Big Buck Bunny (Open Movie)';
+                  setMovieTitleInput(title);
                   setMovieUrlInput(SAMPLE_CC_URL);
                   socket?.emit('movie:load', {
-                    title: 'Big Buck Bunny (Open Movie)',
+                    title,
                     sourceType: 'url',
                     mediaUrl: SAMPLE_CC_URL,
                   });
+                  if (isNativeAndroid) {
+                    setNativeTitle(title);
+                    void TogetherLibVlc.loadUrlMedia({ url: SAMPLE_CC_URL, autoFullscreen: true });
+                  }
                 }}
                 className="px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-sky-200 cursor-pointer shrink-0"
                 title="Load Creative Commons sample video"
@@ -728,46 +933,63 @@ export function WatchRoomPanel({
         )}
 
         {sourceMode === 'local' && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-white/[0.03] border border-white/10 p-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-white/[0.03] border border-white/10 p-4">
             <div className="space-y-1">
-              <p className="text-xs font-semibold text-white">
-                Play your own local video file (never uploaded)
+              <p className="text-sm font-bold text-white">
+                {isNativeAndroid
+                  ? 'Watch Any Movie, Video or Series From Your Phone'
+                  : 'Play your own local video file (never uploaded)'}
               </p>
-              <p className="text-[11px] text-slate-400">
-                Both of you choose the same MP4/WebM file on your own devices; TOGETHER syncs Play,
-                Pause, and Seek timestamps securely.
+              <p className="text-xs text-slate-300/80">
+                {isNativeAndroid
+                  ? 'Supports MP4, MKV, HEVC, AVI & MOV — opens straight in horizontal fullscreen with live Mic + Chat pop-up!'
+                  : 'Both of you choose the same MP4/WebM file on your own devices; TOGETHER syncs Play, Pause, and Seek timestamps securely.'}
               </p>
               {localFileName && (
-                <p className="text-[11px] text-emerald-300 font-medium">
-                  Selected on this device: {localFileName}
+                <p className="text-xs text-emerald-300 font-semibold">
+                  Loaded: {localFileName}
                 </p>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="video/*"
-                onChange={handlePickLocalFile}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
-              >
-                <FolderOpen className="h-4 w-4" />
-                Choose Video File
-              </button>
-              {isCapacitorNative() && onOpenPhoneVideo && (
-                <button
-                  type="button"
-                  onClick={onOpenPhoneVideo}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-pink-500/20 border border-pink-400/35 text-xs font-semibold text-pink-100 hover:bg-pink-500/30 cursor-pointer"
-                >
-                  <Film className="h-3.5 w-3.5" />
-                  MKV / HEVC? Use Phone Video
-                </button>
+              {isNativeAndroid ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handlePickNativeAndroidMovie()}
+                    className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs sm:text-sm font-bold text-white hover:brightness-110 cursor-pointer shadow-md"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    {nativeTitle ? 'Pick Another Movie / Series' : 'Pick Movie / Series'}
+                  </button>
+                  {nativeTitle && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCloseNativePlayer()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-500/20 border border-rose-400/30 text-xs font-semibold text-rose-200 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" /> Close
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="video/*"
+                    onChange={handlePickLocalFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-xs font-semibold text-white hover:brightness-110 cursor-pointer"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    Choose Video File
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -1036,7 +1258,7 @@ export function WatchRoomPanel({
                 <span className="text-xs uppercase tracking-widest text-pink-300 mb-2">
                   Press Play Together In
                 </span>
-                <span className="text-6xl font-extrabold text-white animate-pulse">
+                <span className="text-6xl font-extrabold text-white">
                   {countdownLeft}
                 </span>
               </div>
@@ -1067,6 +1289,40 @@ export function WatchRoomPanel({
                   Start 3-2-1 Synced Countdown
                 </button>
               </div>
+            ) : isNativeAndroid && nativeTitle ? (
+              <div className="text-center p-6 max-w-md space-y-3">
+                <Film className="h-10 w-10 text-pink-300 mx-auto" />
+                <p className="text-sm font-bold text-white">{nativeTitle}</p>
+                <p className="text-xs text-slate-300">
+                  Playing in native hardware video screen above. Tap below for horizontal fullscreen with Mic &amp; Chat pop-up.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void TogetherLibVlc.toggleFullscreen()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-bold text-white cursor-pointer"
+                >
+                  <Maximize2 className="h-4 w-4" /> Horizontal Fullscreen
+                </button>
+              </div>
+            ) : isNativeAndroid && playback.sourceType === 'url' && playback.mediaUrl ? (
+              <div className="text-center p-6 max-w-md space-y-3">
+                <Globe className="h-10 w-10 text-sky-300 mx-auto" />
+                <p className="text-sm font-bold text-white">{playback.title || 'Shared Video Link'}</p>
+                <p className="text-xs text-slate-300">
+                  Tap below to launch this movie link in horizontal fullscreen with live Mic &amp; Chat.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const title = playback.title || 'Shared Video Link';
+                    setNativeTitle(title);
+                    void TogetherLibVlc.loadUrlMedia({ url: playback.mediaUrl, autoFullscreen: true });
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs font-bold text-white cursor-pointer"
+                >
+                  <Play className="h-4 w-4" /> Watch in Horizontal Fullscreen
+                </button>
+              </div>
             ) : activeVideoSrc ? (
               <video
                 ref={videoRef}
@@ -1081,9 +1337,7 @@ export function WatchRoomPanel({
                   setVideoLoading(false);
                   if (v.videoWidth === 0 && v.videoHeight === 0) {
                     setVideoError(
-                      isCapacitorNative()
-                        ? 'This file codec (e.g. MKV / HEVC) plays black here—tap "Open in Phone Video" below for crisp hardware playback.'
-                        : 'Video track could not be decoded by this browser (MKV/HEVC). Use MP4/WebM or VLC Sync Mode.'
+                      'Video track could not be decoded by this browser (MKV/HEVC). Use MP4/WebM or VLC Sync Mode.'
                     );
                   }
                   setLocalDuration(v.duration || 0);
@@ -1094,7 +1348,11 @@ export function WatchRoomPanel({
                   }
                 }}
                 onTimeUpdate={(e) => {
-                  setLocalPos(e.currentTarget.currentTime);
+                  const now = Date.now();
+                  if (now - lastTimeTickUiRef.current >= 850) {
+                    lastTimeTickUiRef.current = now;
+                    setLocalPos(e.currentTarget.currentTime);
+                  }
                 }}
                 onPlay={(e) => {
                   setVideoLoading(false);
@@ -1131,11 +1389,11 @@ export function WatchRoomPanel({
                 <Film className="h-10 w-10 text-pink-300/60 mx-auto" />
                 <p className="text-sm font-semibold text-white">
                   {playback.sourceType === 'local'
-                    ? `Partner loaded "${playback.title || 'Local Movie'}" — choose your matching local file above`
-                    : 'Choose a video URL, local video file, or Watch-Party clock above'}
+                    ? `Partner loaded "${playback.title || 'Movie'}" — tap Pick Movie / Series above`
+                    : 'Pick any movie / series above, paste a video link, or use App Timer'}
                 </p>
                 <p className="text-xs text-slate-400">
-                  Tip: Click <strong>Sample</strong> above to test instant playback sync with an open-license film.
+                  Tip: Open any video and it will launch in smooth horizontal fullscreen with live Mic &amp; Chat pop-up.
                 </p>
               </div>
             )}

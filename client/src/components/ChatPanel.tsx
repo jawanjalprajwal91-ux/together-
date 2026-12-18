@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import { Check, CheckCheck, MoonStar, Send, Smile, Sparkles } from 'lucide-react';
 import type { ChatMessage, RoomMember, User } from '../types';
 
@@ -123,12 +122,7 @@ export function ChatPanel({
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      className="glass-panel rounded-3xl flex flex-col h-[calc(100vh-14.5rem)] min-h-[430px] max-h-[720px] overflow-hidden"
-    >
+    <div className="glass-panel rounded-3xl flex flex-col h-[calc(100vh-14.5rem)] min-h-[430px] max-h-[720px] overflow-hidden">
       {/* Chat Header */}
       <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 bg-white/[0.02]">
         <div className="flex items-center gap-3 min-w-0">
@@ -372,6 +366,6 @@ export function ChatPanel({
           <span className="hidden sm:inline">Send</span>
         </button>
       </form>
-    </motion.div>
+    </div>
   );
 }
