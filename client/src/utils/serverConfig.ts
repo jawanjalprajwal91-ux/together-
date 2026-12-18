@@ -10,14 +10,18 @@ export function isCapacitorNative(): boolean {
 
 export function getServerBaseUrl(): string {
   if (typeof window === 'undefined') return BAKED_SERVER_URL;
-  const stored = window.localStorage.getItem(SERVER_URL_KEY) || '';
-  return (stored.trim().replace(/\/+$/, '')) || BAKED_SERVER_URL;
+  const stored = (window.localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
+  const resolved = stored || BAKED_SERVER_URL;
+  if (resolved && !isCapacitorNative() && window.location.origin === resolved) {
+    return '';
+  }
+  return resolved;
 }
 
 export function setServerBaseUrl(url: string) {
   if (typeof window === 'undefined') return;
   const clean = url.trim().replace(/\/+$/, '');
-  const prev = getServerBaseUrl();
+  const prev = (window.localStorage.getItem(SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
   if (clean !== prev) {
     window.localStorage.removeItem(NATIVE_TOKEN_KEY);
   }
