@@ -7,6 +7,7 @@ build/
 *.db-wal
 *.db-shm
 *.apk
+!server/downloads/TOGETHER-Android.apk
 *.aab
 *.keystore
 *.jks

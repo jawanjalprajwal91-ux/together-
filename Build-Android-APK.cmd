@@ -17,7 +17,12 @@ cd /d "%~dp0client\android"
 call gradlew.bat assembleDebug --no-daemon
 if errorlevel 1 exit /b 1
 
-copy /Y "app\build\outputs\apk\debug\app-debug.apk" "%~dp0TOGETHER-Android.apk" >nul
+if exist "app\build\outputs\apk\debug\app-arm64-v8a-debug.apk" (
+  copy /Y "app\build\outputs\apk\debug\app-arm64-v8a-debug.apk" "%~dp0TOGETHER-Android.apk" >nul
+)
+if exist "app\build\outputs\apk\debug\app-universal-debug.apk" (
+  copy /Y "app\build\outputs\apk\debug\app-universal-debug.apk" "%~dp0TOGETHER-Android-universal.apk" >nul
+)
 echo.
 echo APK built and copied to: %~dp0TOGETHER-Android.apk
 pause

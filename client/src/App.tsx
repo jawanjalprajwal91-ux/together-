@@ -4,7 +4,7 @@ import { api } from './api';
 import { AuthScreen } from './components/AuthScreen';
 import { PrivateSpace } from './components/PrivateSpace';
 import { RoomLobby } from './components/RoomLobby';
-import { getNativeToken, getServerBaseUrl } from './utils/serverConfig';
+import { getNativeToken, getServerBaseUrl, shouldUseTokenAuth } from './utils/serverConfig';
 import type { PrivateRoom, User } from './types';
 
 export function App() {
@@ -15,6 +15,12 @@ export function App() {
   const [socketConnected, setSocketConnected] = useState(false);
 
   async function refreshSession() {
+    if (shouldUseTokenAuth() && !getNativeToken()) {
+      setUser(null);
+      setRoom(null);
+      setLoading(false);
+      return;
+    }
     try {
       const data = await api.getSession();
       setUser(data.user);

@@ -43,6 +43,14 @@ export function createTogetherApp({ dbPath = config.dbPath, authRateLimitMax = 3
     res.json({ ok: true, app: 'TOGETHER', phase: 7 });
   });
 
+  const apkDownloadPath = path.resolve(path.dirname(config.clientDistPath), '..', 'server', 'downloads', 'TOGETHER-Android.apk');
+  app.get('/download/TOGETHER-Android.apk', (_req, res) => {
+    if (!fs.existsSync(apkDownloadPath)) {
+      return res.status(404).json({ error: 'Android APK is not uploaded to server yet.' });
+    }
+    return res.download(apkDownloadPath, 'TOGETHER-Android.apk');
+  });
+
   app.use('/api/auth/login', sensitiveLimiter);
   app.use('/api/auth/register', sensitiveLimiter);
   app.use('/api/rooms/join', sensitiveLimiter);
