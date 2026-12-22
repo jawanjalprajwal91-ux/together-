@@ -1,8 +1,17 @@
 import { registerPlugin } from '@capacitor/core';
 
 export interface TogetherLibVlcPluginInterface {
-  pickAndLoadMedia(): Promise<{ title: string }>;
+  pickAndLoadMedia(): Promise<{ title: string; fileSize: number; mimeType: string }>;
   loadUrlMedia(opts: { url: string; autoFullscreen?: boolean }): Promise<void>;
+  readMediaChunk(opts: { offset: number; length: number }): Promise<{ dataBase64: string; bytesRead: number }>;
+  startRemoteStream(opts: {
+    streamId: string;
+    fileSize: number;
+    mimeType: string;
+    autoFullscreen?: boolean;
+  }): Promise<void>;
+  provideStreamChunk(opts: { reqId: string; dataBase64: string }): Promise<void>;
+  stopRemoteStream(): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seekTo(opts: { positionSec: number }): Promise<void>;
@@ -25,6 +34,10 @@ export interface TogetherLibVlcPluginInterface {
       action: 'toggleMic' | 'turnMicOff' | 'sendChat' | 'markChatRead' | 'videoError' | 'fullscreenChanged';
       body?: string;
     }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'streamChunkRequest',
+    cb: (data: { streamId: string; reqId: string; offset: number; length: number }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 

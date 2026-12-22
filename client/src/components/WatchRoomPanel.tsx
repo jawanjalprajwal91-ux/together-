@@ -30,6 +30,7 @@ import { api } from '../api';
 import { ChatPanel } from './ChatPanel';
 import { isCapacitorNative } from '../utils/serverConfig';
 import { TogetherLibVlc } from '../utils/togetherLibVlc';
+import type { RemoteStreamOffer } from '../hooks/useMovieStream';
 import type { ChatMessage, MoviePlaybackState, MovieSourceType, RoomMember, User } from '../types';
 
 const SAMPLE_CC_URL = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
@@ -52,6 +53,12 @@ interface WatchRoomPanelProps {
   onTurnMicOn: () => void;
   onTurnMicOff: () => void;
   onToggleMute: () => void;
+  hostStream: { streamId: string; title: string; fileSize: number } | null;
+  remoteStream: RemoteStreamOffer | null;
+  streamStatus: 'idle' | 'p2p' | 'relay';
+  onStartHostStream: (meta: { title: string; fileSize: number; mimeType: string }) => Promise<string | null>;
+  onStopHostStream: () => void;
+  onStopRemoteStream: () => Promise<void>;
   onSendMessage: (body: string, kind: 'text' | 'goodnight') => Promise<void>;
   onTypingChange: (isTyping: boolean) => void;
   onMarkChatRead: () => void;
@@ -86,6 +93,12 @@ export function WatchRoomPanel({
   onTurnMicOn,
   onTurnMicOff,
   onToggleMute,
+  hostStream,
+  remoteStream,
+  streamStatus,
+  onStartHostStream,
+  onStopHostStream,
+  onStopRemoteStream,
   onSendMessage,
   onTypingChange,
   onMarkChatRead,
@@ -108,6 +121,8 @@ export function WatchRoomPanel({
   const isNativeAndroid = isCapacitorNative();
   const [sourceMode, setSourceMode] = useState<MovieSourceType>(isNativeAndroid ? 'local' : 'url');
   const [nativeTitle, setNativeTitle] = useState<string | null>(null);
+  const effectiveNativeTitle = nativeTitle || remoteStream?.title || null;
+  const lastAutoLaunchUrlRef = useRef<string>('');
   const [movieTitleInput, setMovieTitleInput] = useState(initialTitle);
   const [movieUrlInput, setMovieUrlInput] = useState('');
   const [watchPartyMins, setWatchPartyMins] = useState('120');
@@ -144,7 +159,9 @@ export function WatchRoomPanel({
   const seqRef = useRef(0);
   const lastTimeTickUiRef = useRef(0);
   const nativeTitleRef = useRef<string | null>(null);
-  nativeTitleRef.current = nativeTitle;
+  nativeTitleRef.current = effectiveNativeTitle;
+  const isRemoteReceiverRef = useRef(false);
+  isRemoteReceiverRef.current = Boolean(remoteStream && !nativeTitle);
   const lastNativePosRef = useRef(0);
   const lastNativeStateRef = useRef<'playing' | 'paused' | 'stopped'>('paused');
   const overlayCallbacksRef = useRef({
@@ -349,8 +366,10 @@ export function WatchRoomPanel({
       const prevPos = lastNativePosRef.current;
       let action: 'play' | 'pause' | 'seek' | null = null;
       if (data.state !== prevState && (data.state === 'playing' || data.state === 'paused')) {
-        action = data.state === 'playing' ? 'play' : 'pause';
-      } else if (Math.abs(data.positionSec - prevPos) > 2.2) {
+        if (!isRemoteReceiverRef.current) {
+          action = data.state === 'playing' ? 'play' : 'pause';
+        }
+      } else if (Math.abs(data.positionSec - prevPos) > 2.5) {
         action = 'seek';
       }
 
@@ -396,7 +415,7 @@ export function WatchRoomPanel({
   }, [isNativeAndroid, socket]);
 
   useEffect(() => {
-    if (!isNativeAndroid || !nativeTitle) return;
+    if (!isNativeAndroid || !effectiveNativeTitle) return;
     const recent = messages.slice(-20).map((m) => ({
       id: m.id,
       sender: m.senderId === user.id ? 'You' : partner?.name || 'Partner',
@@ -410,7 +429,15 @@ export function WatchRoomPanel({
       unreadCount,
       messages: recent,
     }).catch(() => undefined);
-  }, [isNativeAndroid, nativeTitle, messages, unreadCount, micOn, muted, partnerSpeaking, user.id, partner?.name]);
+  }, [isNativeAndroid, effectiveNativeTitle, messages, unreadCount, micOn, muted, partnerSpeaking, user.id, partner?.name]);
+
+  useEffect(() => {
+    if (remoteStream?.streamId) {
+      suppressLocalUntilRef.current = Date.now() + 4000;
+      setMovieTitleInput(remoteStream.title);
+      setLocalFileName(remoteStream.title);
+    }
+  }, [remoteStream?.streamId, remoteStream?.title]);
 
   // Socket listeners for Movie Room
   useEffect(() => {
@@ -427,6 +454,18 @@ export function WatchRoomPanel({
       if (payload.playback.sourceType === 'url' && payload.playback.mediaUrl) {
         setSourceMode('url');
         setMovieUrlInput(payload.playback.mediaUrl);
+        if (
+          isNativeAndroid &&
+          payload.originUserId !== user.id &&
+          lastAutoLaunchUrlRef.current !== payload.playback.mediaUrl
+        ) {
+          lastAutoLaunchUrlRef.current = payload.playback.mediaUrl;
+          setNativeTitle(payload.playback.title || 'Shared Movie');
+          void TogetherLibVlc.loadUrlMedia({
+            url: payload.playback.mediaUrl,
+            autoFullscreen: true,
+          }).catch(() => undefined);
+        }
       } else if (payload.playback.sourceType === 'local') {
         setSourceMode('local');
       } else if (payload.playback.sourceType === 'watchparty') {
@@ -601,7 +640,9 @@ export function WatchRoomPanel({
       }
     );
     if (isNativeAndroid && url) {
+      onStopHostStream();
       setNativeTitle(title);
+      lastAutoLaunchUrlRef.current = url;
       void TogetherLibVlc.loadUrlMedia({ url, autoFullscreen: true }).catch((err) => {
         setVideoError(err instanceof Error ? err.message : 'Could not open video URL.');
       });
@@ -612,6 +653,7 @@ export function WatchRoomPanel({
     setVideoError(null);
     setSyncNotice(null);
     try {
+      await onStopRemoteStream();
       const res = await TogetherLibVlc.pickAndLoadMedia();
       setNativeTitle(res.title);
       setLocalFileName(res.title);
@@ -630,6 +672,13 @@ export function WatchRoomPanel({
         seq: ++seqRef.current,
         clientSentAt: Date.now(),
       });
+      if (res.fileSize > 0) {
+        await onStartHostStream({
+          title: res.title,
+          fileSize: res.fileSize,
+          mimeType: res.mimeType || 'video/mp4',
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (msg && !msg.includes('No video selected')) {
@@ -639,6 +688,8 @@ export function WatchRoomPanel({
   }
 
   async function handleCloseNativePlayer() {
+    onStopHostStream();
+    await onStopRemoteStream();
     await TogetherLibVlc.closePlayer().catch(() => undefined);
     setNativeTitle(null);
   }
@@ -679,7 +730,7 @@ export function WatchRoomPanel({
 
   function handlePlayPauseToggle() {
     const isPlaying = playback.status === 'playing';
-    if (isNativeAndroid && nativeTitle) {
+    if (isNativeAndroid && effectiveNativeTitle) {
       suppressLocalUntilRef.current = Date.now() + 900;
       if (isPlaying) void TogetherLibVlc.pause();
       else void TogetherLibVlc.play();
@@ -706,15 +757,15 @@ export function WatchRoomPanel({
     const dur =
       playback.sourceType === 'watchparty'
         ? playback.durationSec || Number(watchPartyMins) * 60
-        : isNativeAndroid && nativeTitle
+        : isNativeAndroid && effectiveNativeTitle
           ? localDuration
           : videoRef.current?.duration || localDuration || 0;
     const base =
-      playback.sourceType === 'watchparty' || (isNativeAndroid && nativeTitle)
+      playback.sourceType === 'watchparty' || (isNativeAndroid && effectiveNativeTitle)
         ? localPos
         : videoRef.current?.currentTime ?? localPos;
     const target = Math.max(0, dur > 0 ? Math.min(dur, base + deltaSec) : base + deltaSec);
-    if (isNativeAndroid && nativeTitle && playback.sourceType !== 'watchparty') {
+    if (isNativeAndroid && effectiveNativeTitle && playback.sourceType !== 'watchparty') {
       suppressLocalUntilRef.current = Date.now() + 900;
       void TogetherLibVlc.seekTo({ positionSec: target });
     } else if (playback.sourceType !== 'watchparty' && videoRef.current) {
@@ -726,7 +777,7 @@ export function WatchRoomPanel({
   }
 
   function handleScrub(targetSec: number) {
-    if (isNativeAndroid && nativeTitle && playback.sourceType !== 'watchparty') {
+    if (isNativeAndroid && effectiveNativeTitle && playback.sourceType !== 'watchparty') {
       suppressLocalUntilRef.current = Date.now() + 900;
       void TogetherLibVlc.seekTo({ positionSec: targetSec });
     } else if (playback.sourceType !== 'watchparty' && videoRef.current) {
@@ -739,7 +790,7 @@ export function WatchRoomPanel({
 
   function handleManualResync() {
     const currentPos =
-      playback.sourceType === 'watchparty' || (isNativeAndroid && nativeTitle)
+      playback.sourceType === 'watchparty' || (isNativeAndroid && effectiveNativeTitle)
         ? localPos
         : videoRef.current?.currentTime ?? localPos;
     emitControl('resync', currentPos);
@@ -748,7 +799,7 @@ export function WatchRoomPanel({
   }
 
   async function toggleFullscreen() {
-    if (isNativeAndroid && nativeTitle && playback.sourceType !== 'watchparty') {
+    if (isNativeAndroid && effectiveNativeTitle && playback.sourceType !== 'watchparty') {
       await TogetherLibVlc.toggleFullscreen();
       return;
     }
@@ -937,12 +988,12 @@ export function WatchRoomPanel({
             <div className="space-y-1">
               <p className="text-sm font-bold text-white">
                 {isNativeAndroid
-                  ? 'Watch Any Movie, Video or Series From Your Phone'
+                  ? '1-Phone Stream: Only You Pick, Both Watch Live'
                   : 'Play your own local video file (never uploaded)'}
               </p>
               <p className="text-xs text-slate-300/80">
                 {isNativeAndroid
-                  ? 'Supports MP4, MKV, HEVC, AVI & MOV — opens straight in horizontal fullscreen with live Mic + Chat pop-up!'
+                  ? 'Pick any movie or series from YOUR phone — it automatically plays live on your partner’s phone too (she does NOT need the file!).'
                   : 'Both of you choose the same MP4/WebM file on your own devices; TOGETHER syncs Play, Pause, and Seek timestamps securely.'}
               </p>
               {localFileName && (
@@ -960,9 +1011,9 @@ export function WatchRoomPanel({
                     className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 text-xs sm:text-sm font-bold text-white hover:brightness-110 cursor-pointer shadow-md"
                   >
                     <FolderOpen className="h-4 w-4" />
-                    {nativeTitle ? 'Pick Another Movie / Series' : 'Pick Movie / Series'}
+                    {effectiveNativeTitle ? 'Pick Another Movie / Series' : 'Pick & Stream Movie'}
                   </button>
-                  {nativeTitle && (
+                  {effectiveNativeTitle && (
                     <button
                       type="button"
                       onClick={() => void handleCloseNativePlayer()}
@@ -1289,12 +1340,19 @@ export function WatchRoomPanel({
                   Start 3-2-1 Synced Countdown
                 </button>
               </div>
-            ) : isNativeAndroid && nativeTitle ? (
+            ) : isNativeAndroid && effectiveNativeTitle ? (
               <div className="text-center p-6 max-w-md space-y-3">
                 <Film className="h-10 w-10 text-pink-300 mx-auto" />
-                <p className="text-sm font-bold text-white">{nativeTitle}</p>
+                <p className="text-sm font-bold text-white">{effectiveNativeTitle}</p>
+                {(hostStream || remoteStream) && (
+                  <p className="text-[11px] font-semibold text-emerald-300">
+                    {hostStream
+                      ? `Streaming live to ${partner?.name || 'your partner'} (${streamStatus === 'p2p' ? 'Direct P2P' : 'Live Relay'}) — she doesn't need the file!`
+                      : `Watching ${partner?.name || "your partner"}'s live movie stream (${streamStatus === 'p2p' ? 'Direct P2P' : 'Live Relay'})`}
+                  </p>
+                )}
                 <p className="text-xs text-slate-300">
-                  Playing in native hardware video screen above. Tap below for horizontal fullscreen with Mic &amp; Chat pop-up.
+                  Tap below for horizontal fullscreen with timeline, live Mic &amp; Chat pop-up.
                 </p>
                 <button
                   type="button"

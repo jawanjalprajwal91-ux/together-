@@ -5,6 +5,7 @@ import { verifySessionToken, verifyVlcBridgeToken } from './security.js';
 
 export function setupSocketServer(httpServer, store) {
   const io = new Server(httpServer, {
+    maxHttpBufferSize: 2 * 1024 * 1024,
     cors: {
       origin: config.clientOrigins,
       credentials: true,
@@ -19,6 +20,20 @@ export function setupSocketServer(httpServer, store) {
   const voiceStates = new Map();
   // Map<roomId, Map<userId, object>>
   const vlcStates = new Map();
+  // Map<roomId, { hostUserId: string, streamId: string, title: string, fileSize: number, mimeType: string, updatedAt: number }>
+  const streamOffers = new Map();
+
+  function clearUserStreamOffer(roomId, userId) {
+    if (!roomId) return;
+    const active = streamOffers.get(roomId);
+    if (!active || active.hostUserId !== userId) return;
+    streamOffers.delete(roomId);
+    io.to(`room:${roomId}`).emit('stream:stopped', {
+      roomId,
+      streamId: active.streamId,
+      hostUserId: userId,
+    });
+  }
 
   function getRoomVlcStateObject(roomId) {
     const map = vlcStates.get(roomId);
@@ -112,6 +127,7 @@ export function setupSocketServer(httpServer, store) {
 
   function detachUserFromRoom(userId, previousRoomId) {
     clearUserVoiceState(previousRoomId, userId);
+    clearUserStreamOffer(previousRoomId, userId);
     disconnectUserVlcBridges(userId, previousRoomId);
     const sockets = userSockets.get(userId);
     if (!sockets) return;
@@ -224,6 +240,10 @@ export function setupSocketServer(httpServer, store) {
           roomId,
           bridges: getRoomVlcStateObject(roomId),
         });
+        const activeStream = streamOffers.get(roomId);
+        if (activeStream) {
+          socket.emit('stream:offer', activeStream);
+        }
         broadcastRoomUpdate(roomId);
       } else {
         emitSnapshotToUser(user.id);
@@ -618,6 +638,104 @@ export function setupSocketServer(httpServer, store) {
       });
     });
 
+    // Direct 1-Phone Live Movie Streaming (P2P WebRTC DataChannel signaling + room-scoped chunk relay fallback)
+    socket.on('stream:offer', (payload, ack) => {
+      const currentRoomId = store.getUserRoomId(user.id);
+      if (!currentRoomId) {
+        ack?.({ ok: false, error: 'Not in a private room.' });
+        return;
+      }
+      const streamId = typeof payload?.streamId === 'string' ? payload.streamId.trim().slice(0, 80) : '';
+      const fileSize = Math.max(0, Number(payload?.fileSize) || 0);
+      if (!streamId || fileSize <= 0) {
+        ack?.({ ok: false, error: 'Invalid stream metadata.' });
+        return;
+      }
+      const offer = {
+        roomId: currentRoomId,
+        hostUserId: user.id,
+        streamId,
+        title: typeof payload?.title === 'string' && payload.title.trim() ? payload.title.trim().slice(0, 140) : 'Shared Movie',
+        fileSize,
+        mimeType: typeof payload?.mimeType === 'string' && payload.mimeType.trim() ? payload.mimeType.trim().slice(0, 80) : 'video/mp4',
+        updatedAt: Date.now(),
+      };
+      streamOffers.set(currentRoomId, offer);
+      socket.to(`room:${currentRoomId}`).emit('stream:offer', offer);
+      ack?.({ ok: true, offer });
+    });
+
+    socket.on('stream:stop', () => {
+      const currentRoomId = store.getUserRoomId(user.id);
+      if (!currentRoomId) return;
+      clearUserStreamOffer(currentRoomId, user.id);
+    });
+
+    socket.on('stream:request_offer', () => {
+      const currentRoomId = store.getUserRoomId(user.id);
+      if (!currentRoomId) return;
+      socket.emit('stream:offer', streamOffers.get(currentRoomId) || null);
+    });
+
+    socket.on('stream:signal', (payload) => {
+      const currentRoomId = store.getUserRoomId(user.id);
+      if (!currentRoomId) return;
+      const toUserId = payload?.toUserId;
+      if (!toUserId || toUserId === user.id) return;
+      const memberIds = store.getRoomMemberIds(currentRoomId);
+      if (!memberIds.includes(toUserId)) return;
+      const targetSockets = userSockets.get(toUserId);
+      if (!targetSockets || targetSockets.size === 0) return;
+      for (const targetSocketId of targetSockets) {
+        io.to(targetSocketId).emit('stream:signal', {
+          fromUserId: user.id,
+          streamId: payload?.streamId || null,
+          description: payload?.description || null,
+          candidate: payload?.candidate || null,
+        });
+      }
+    });
+
+    socket.on('stream:chunk_req', (payload) => {
+      const currentRoomId = store.getUserRoomId(user.id);
+      if (!currentRoomId) return;
+      const toUserId = payload?.toUserId;
+      if (!toUserId || toUserId === user.id) return;
+      const memberIds = store.getRoomMemberIds(currentRoomId);
+      if (!memberIds.includes(toUserId)) return;
+      const targetSockets = userSockets.get(toUserId);
+      if (!targetSockets || targetSockets.size === 0) return;
+      for (const targetSocketId of targetSockets) {
+        io.to(targetSocketId).emit('stream:chunk_req', {
+          fromUserId: user.id,
+          streamId: payload?.streamId || '',
+          reqId: payload?.reqId || '',
+          offset: Math.max(0, Number(payload?.offset) || 0),
+          length: Math.min(262144, Math.max(1, Number(payload?.length) || 0)),
+        });
+      }
+    });
+
+    socket.on('stream:chunk_res', (payload) => {
+      const currentRoomId = store.getUserRoomId(user.id);
+      if (!currentRoomId) return;
+      const toUserId = payload?.toUserId;
+      if (!toUserId || toUserId === user.id) return;
+      const memberIds = store.getRoomMemberIds(currentRoomId);
+      if (!memberIds.includes(toUserId)) return;
+      const targetSockets = userSockets.get(toUserId);
+      if (!targetSockets || targetSockets.size === 0) return;
+      for (const targetSocketId of targetSockets) {
+        io.to(targetSocketId).emit('stream:chunk_res', {
+          fromUserId: user.id,
+          streamId: payload?.streamId || '',
+          reqId: payload?.reqId || '',
+          data: payload?.data || null,
+          error: payload?.error || null,
+        });
+      }
+    });
+
     socket.on('disconnect', () => {
       if (socket.data.clientType === 'vlc_bridge') {
         const set = vlcBridgeSockets.get(user.id);
@@ -643,6 +761,7 @@ export function setupSocketServer(httpServer, store) {
       if (currentRoomId) {
         if (!userSockets.has(user.id)) {
           clearUserVoiceState(currentRoomId, user.id);
+          clearUserStreamOffer(currentRoomId, user.id);
         }
         broadcastRoomUpdate(currentRoomId);
       }

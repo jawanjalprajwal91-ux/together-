@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useMovieStream } from '../hooks/useMovieStream';
 import { useVoiceChat } from '../hooks/useVoiceChat';
 import { ChatPanel } from './ChatPanel';
 import { JournalPanel } from './JournalPanel';
@@ -208,6 +209,16 @@ export function PrivateSpace({
     partner: partnerMember,
   });
 
+  const movieStream = useMovieStream({
+    socket,
+    userId: user.id,
+    partner: partnerMember,
+    onAutoWatchTriggered: () => {
+      setMovieInvite(null);
+      setActiveTab('watch');
+    },
+  });
+
   // Load initial chat history & room extras for this private room
   const refreshExtras = useCallback(() => {
     api
@@ -331,8 +342,13 @@ export function PrivateSpace({
     };
 
     const handleMovieInviteState = (payload: { playback: MoviePlaybackState; originUserId: string }) => {
-      if (payload.originUserId !== user.id && payload.playback?.title && activeTab !== 'watch') {
-        setMovieInvite({ title: payload.playback.title, source: 'movie' });
+      if (payload.originUserId !== user.id && payload.playback?.title) {
+        if (payload.playback.sourceType === 'url' || payload.playback.sourceType === 'watchparty') {
+          setMovieInvite(null);
+          setActiveTab('watch');
+        } else if (activeTab !== 'watch') {
+          setMovieInvite({ title: payload.playback.title, source: 'movie' });
+        }
       }
     };
 
@@ -448,6 +464,8 @@ export function PrivateSpace({
   async function handleLeaveRoom() {
     setBusy(true);
     voice.turnMicOff();
+    movieStream.stopHostStream();
+    await movieStream.stopRemotePlayback().catch(() => undefined);
     try {
       await api.leaveRoom();
       onRoomUpdated(null);
@@ -786,7 +804,7 @@ export function PrivateSpace({
                 <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
                   <span className="font-bold text-purple-300">2. Tap Watch Movie</span>
                   <p className="text-[11px] text-slate-300/80 mt-0.5">
-                    Pick any movie, video or series file from your phone or paste a link — opens in horizontal fullscreen.
+                    Pick a movie on YOUR phone or paste a link — it automatically plays live on your partner&apos;s phone too!
                   </p>
                 </div>
                 <div className="rounded-2xl bg-black/30 border border-white/10 px-3.5 py-2.5">
@@ -1060,6 +1078,12 @@ export function PrivateSpace({
               onTurnMicOn={() => void voice.turnMicOn()}
               onTurnMicOff={voice.turnMicOff}
               onToggleMute={voice.toggleMute}
+              hostStream={movieStream.hostStream}
+              remoteStream={movieStream.remoteStream}
+              streamStatus={movieStream.streamStatus}
+              onStartHostStream={movieStream.startHostStream}
+              onStopHostStream={movieStream.stopHostStream}
+              onStopRemoteStream={movieStream.stopRemotePlayback}
               onSendMessage={handleSendMessage}
               onTypingChange={handleTypingChange}
               onMarkChatRead={markChatAsRead}

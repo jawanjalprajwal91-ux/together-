@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.text.TextUtils;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -55,8 +56,25 @@ import org.videolan.libvlc.Media;
 import org.videolan.libvlc.MediaPlayer;
 import org.videolan.libvlc.interfaces.IVLCVout;
 
+import java.io.BufferedReader;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Embedded LibVLC TextureView player plugin for TOGETHER Android APK.
@@ -117,6 +135,22 @@ public class TogetherLibVlcPlugin extends Plugin {
     private ParcelFileDescriptor activePfd;
     private boolean layoutAttached = false;
     private long lastTimeEmitMs = 0L;
+
+    // Host chunk reading (independent positional FileChannel) & Partner 127.0.0.1 HTTP Range proxy
+    private final Object chunkReadLock = new Object();
+    private Uri chunkReadUri;
+    private ParcelFileDescriptor chunkReadPfd;
+    private FileInputStream chunkReadFis;
+    private FileChannel chunkReadChannel;
+    private final ExecutorService chunkExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService httpExecutor = Executors.newCachedThreadPool();
+
+    private ServerSocket loopbackServerSocket;
+    private volatile int loopbackPort = 0;
+    private volatile String remoteStreamId = null;
+    private volatile long remoteFileSize = 0L;
+    private volatile String remoteMimeType = "video/mp4";
+    private final ConcurrentHashMap<String, CompletableFuture<byte[]>> pendingStreamChunks = new ConcurrentHashMap<>();
 
     private final Runnable hideOverlayTask = () -> {
         if (!isFullscreen || chatPopupOpen || isSeekingTimeline) return;
@@ -864,6 +898,213 @@ public class TogetherLibVlcPlugin extends Plugin {
         return "Movie Video";
     }
 
+    private long queryFileSize(Uri uri) {
+        try (Cursor cursor = getContext().getContentResolver().query(uri, null, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !cursor.isNull(idx)) {
+                    long sz = cursor.getLong(idx);
+                    if (sz > 0) return sz;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try (AssetFileDescriptor afd = getContext().getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (afd != null && afd.getLength() > 0) return afd.getLength();
+        } catch (Exception ignored) {
+        }
+        try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(uri, "r")) {
+            if (pfd != null && pfd.getStatSize() > 0) return pfd.getStatSize();
+        } catch (Exception ignored) {
+        }
+        return 0L;
+    }
+
+    private String guessMimeType(Uri uri, String fileName) {
+        try {
+            String t = getContext().getContentResolver().getType(uri);
+            if (t != null && !t.isEmpty()) return t;
+        } catch (Exception ignored) {
+        }
+        String lower = fileName == null ? "" : fileName.toLowerCase(Locale.US);
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".avi")) return "video/x-msvideo";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        return "video/mp4";
+    }
+
+    private void closeChunkReader() {
+        synchronized (chunkReadLock) {
+            if (chunkReadChannel != null) {
+                try { chunkReadChannel.close(); } catch (Exception ignored) {}
+                chunkReadChannel = null;
+            }
+            if (chunkReadFis != null) {
+                try { chunkReadFis.close(); } catch (Exception ignored) {}
+                chunkReadFis = null;
+            }
+            if (chunkReadPfd != null) {
+                try { chunkReadPfd.close(); } catch (Exception ignored) {}
+                chunkReadPfd = null;
+            }
+            chunkReadUri = null;
+        }
+    }
+
+    private void cancelAllPendingChunks() {
+        for (String key : pendingStreamChunks.keySet()) {
+            CompletableFuture<byte[]> fut = pendingStreamChunks.remove(key);
+            if (fut != null) fut.complete(null);
+        }
+    }
+
+    private synchronized int ensureLoopbackServer() throws IOException {
+        if (loopbackServerSocket != null && !loopbackServerSocket.isClosed() && loopbackPort > 0) {
+            return loopbackPort;
+        }
+        InetAddress loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+        loopbackServerSocket = new ServerSocket(0, 16, loopback);
+        loopbackPort = loopbackServerSocket.getLocalPort();
+        final ServerSocket ss = loopbackServerSocket;
+        httpExecutor.execute(() -> {
+            while (!ss.isClosed()) {
+                try {
+                    final Socket client = ss.accept();
+                    httpExecutor.execute(() -> handleHttpClient(client));
+                } catch (IOException ignored) {
+                    if (ss.isClosed()) break;
+                }
+            }
+        });
+        return loopbackPort;
+    }
+
+    private void handleHttpClient(Socket client) {
+        try {
+            client.setSoTimeout(20000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
+            OutputStream out = client.getOutputStream();
+
+            String reqLine = reader.readLine();
+            if (reqLine == null || reqLine.isEmpty()) {
+                client.close();
+                return;
+            }
+            String[] parts = reqLine.split(" ");
+            String method = parts.length > 0 ? parts[0].toUpperCase(Locale.US) : "GET";
+            String path = parts.length > 1 ? parts[1] : "/";
+
+            String rangeHeader = null;
+            String line;
+            while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String name = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                    if ("range".equals(name)) {
+                        rangeHeader = line.substring(colon + 1).trim();
+                    }
+                }
+            }
+
+            final String expectedStreamId = remoteStreamId;
+            final long totalSize = remoteFileSize;
+            final String mime = remoteMimeType != null ? remoteMimeType : "video/mp4";
+
+            if (expectedStreamId == null || totalSize <= 0 || !path.startsWith("/stream/" + expectedStreamId)) {
+                byte[] resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+                out.write(resp);
+                out.flush();
+                client.close();
+                return;
+            }
+
+            long start = 0L;
+            long end = totalSize - 1L;
+            boolean hasRange = false;
+
+            if (rangeHeader != null && rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
+                hasRange = true;
+                String spec = rangeHeader.substring(6).trim();
+                int comma = spec.indexOf(',');
+                if (comma >= 0) spec = spec.substring(0, comma).trim();
+                int dash = spec.indexOf('-');
+                if (dash >= 0) {
+                    String left = spec.substring(0, dash).trim();
+                    String right = spec.substring(dash + 1).trim();
+                    if (left.isEmpty() && !right.isEmpty()) {
+                        long suffix = Long.parseLong(right);
+                        start = Math.max(0L, totalSize - suffix);
+                    } else if (!left.isEmpty()) {
+                        start = Long.parseLong(left);
+                        if (!right.isEmpty()) {
+                            end = Math.min(totalSize - 1L, Long.parseLong(right));
+                        }
+                    }
+                }
+            }
+
+            if (start < 0 || start >= totalSize || end < start) {
+                String hdr = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + totalSize + "\r\nConnection: close\r\n\r\n";
+                out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                client.close();
+                return;
+            }
+
+            long contentLen = (end - start) + 1L;
+            StringBuilder headers = new StringBuilder();
+            if (hasRange) {
+                headers.append("HTTP/1.1 206 Partial Content\r\n");
+                headers.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(totalSize).append("\r\n");
+            } else {
+                headers.append("HTTP/1.1 200 OK\r\n");
+            }
+            headers.append("Accept-Ranges: bytes\r\n");
+            headers.append("Content-Type: ").append(mime).append("\r\n");
+            headers.append("Content-Length: ").append(contentLen).append("\r\n");
+            headers.append("Connection: close\r\n\r\n");
+            out.write(headers.toString().getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            if ("HEAD".equals(method)) {
+                client.close();
+                return;
+            }
+
+            long pos = start;
+            while (pos <= end && expectedStreamId.equals(remoteStreamId)) {
+                int want = (int) Math.min(49152L, (end - pos) + 1L);
+                String reqId = UUID.randomUUID().toString();
+                CompletableFuture<byte[]> fut = new CompletableFuture<>();
+                pendingStreamChunks.put(reqId, fut);
+
+                JSObject reqEvt = new JSObject();
+                reqEvt.put("streamId", expectedStreamId);
+                reqEvt.put("reqId", reqId);
+                reqEvt.put("offset", pos);
+                reqEvt.put("length", want);
+                notifyListeners("streamChunkRequest", reqEvt);
+
+                byte[] chunk = null;
+                try {
+                    chunk = fut.get(15, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    pendingStreamChunks.remove(reqId);
+                }
+                if (chunk == null || chunk.length == 0) {
+                    break;
+                }
+                out.write(chunk);
+                out.flush();
+                pos += chunk.length;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { client.close(); } catch (Exception ignored) {}
+        }
+    }
+
     private void closeFds() {
         if (activeAfd != null) {
             try {
@@ -960,8 +1201,12 @@ public class TogetherLibVlcPlugin extends Plugin {
             return;
         }
         String fileName = queryDisplayName(uri);
+        long fileSize = queryFileSize(uri);
+        String mimeType = guessMimeType(uri, fileName);
+        closeChunkReader();
         activeUri = uri;
         activeUrl = null;
+        remoteStreamId = null;
         triedSoftwareFallback = false;
 
         getActivity().runOnUiThread(() -> {
@@ -975,7 +1220,132 @@ public class TogetherLibVlcPlugin extends Plugin {
 
             JSObject res = new JSObject();
             res.put("title", fileName);
+            res.put("fileSize", fileSize);
+            res.put("mimeType", mimeType);
             call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void readMediaChunk(PluginCall call) {
+        final Uri uri = activeUri;
+        if (uri == null) {
+            call.reject("No active local video file");
+            return;
+        }
+        final double rawOffset = call.getDouble("offset", 0.0);
+        final long offset = Math.max(0L, Math.round(rawOffset));
+        final int length = Math.min(262144, Math.max(1, call.getInt("length", 65536)));
+
+        chunkExecutor.execute(() -> {
+            synchronized (chunkReadLock) {
+                try {
+                    if (chunkReadChannel == null || !uri.equals(chunkReadUri)) {
+                        closeChunkReader();
+                        chunkReadPfd = getContext().getContentResolver().openFileDescriptor(uri, "r");
+                        if (chunkReadPfd == null) {
+                            call.reject("Cannot open video for streaming");
+                            return;
+                        }
+                        chunkReadFis = new FileInputStream(chunkReadPfd.getFileDescriptor());
+                        chunkReadChannel = chunkReadFis.getChannel();
+                        chunkReadUri = uri;
+                    }
+                    byte[] buf = new byte[length];
+                    ByteBuffer bb = ByteBuffer.wrap(buf);
+                    int totalRead = 0;
+                    long pos = offset;
+                    while (totalRead < length) {
+                        int n = chunkReadChannel.read(bb, pos);
+                        if (n <= 0) break;
+                        totalRead += n;
+                        pos += n;
+                    }
+                    JSObject res = new JSObject();
+                    res.put("bytesRead", totalRead);
+                    res.put("dataBase64", totalRead > 0 ? Base64.encodeToString(buf, 0, totalRead, Base64.NO_WRAP) : "");
+                    call.resolve(res);
+                } catch (Exception ex) {
+                    closeChunkReader();
+                    call.reject("Chunk read failed: " + ex.getMessage());
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void startRemoteStream(PluginCall call) {
+        String streamId = call.getString("streamId", "").trim();
+        double rawSize = call.getDouble("fileSize", 0.0);
+        long fileSize = Math.max(0L, Math.round(rawSize));
+        String mimeType = call.getString("mimeType", "video/mp4");
+        boolean autoFullscreen = Boolean.TRUE.equals(call.getBoolean("autoFullscreen", true));
+
+        if (streamId.isEmpty() || fileSize <= 0) {
+            call.reject("Invalid stream parameters");
+            return;
+        }
+        try {
+            int port = ensureLoopbackServer();
+            cancelAllPendingChunks();
+            remoteStreamId = streamId;
+            remoteFileSize = fileSize;
+            remoteMimeType = (mimeType == null || mimeType.isEmpty()) ? "video/mp4" : mimeType;
+
+            activeUri = null;
+            activeUrl = "http://127.0.0.1:" + port + "/stream/" + streamId;
+            triedSoftwareFallback = false;
+
+            getActivity().runOnUiThread(() -> {
+                ensureNativeContainer();
+                videoContainer.setVisibility(View.VISIBLE);
+                applyFullscreenUi(autoFullscreen);
+                videoContainer.post(() -> {
+                    if (surfaceReady) startMediaNow(true);
+                    else pendingStart = true;
+                });
+                call.resolve();
+            });
+        } catch (Exception ex) {
+            call.reject("Could not start stream server: " + ex.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void provideStreamChunk(PluginCall call) {
+        String reqId = call.getString("reqId", "");
+        String dataB64 = call.getString("dataBase64", "");
+        CompletableFuture<byte[]> fut = pendingStreamChunks.remove(reqId);
+        if (fut != null) {
+            if (dataB64 != null && !dataB64.isEmpty()) {
+                try {
+                    fut.complete(Base64.decode(dataB64, Base64.DEFAULT));
+                } catch (Exception e) {
+                    fut.complete(null);
+                }
+            } else {
+                fut.complete(null);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopRemoteStream(PluginCall call) {
+        remoteStreamId = null;
+        remoteFileSize = 0L;
+        cancelAllPendingChunks();
+        getActivity().runOnUiThread(() -> {
+            if (activeUrl != null && activeUrl.startsWith("http://127.0.0.1:")) {
+                if (isFullscreen) applyFullscreenUi(false);
+                if (mediaPlayer != null) mediaPlayer.stop();
+                if (loadingBadge != null) loadingBadge.setVisibility(View.GONE);
+                if (videoContainer != null) videoContainer.setVisibility(View.GONE);
+                activeUrl = null;
+                bridge.getWebView().setVisibility(View.VISIBLE);
+                setKeepScreenOn(false);
+            }
+            call.resolve();
         });
     }
 
@@ -1162,9 +1532,12 @@ public class TogetherLibVlcPlugin extends Plugin {
             }
             activeUri = null;
             activeUrl = null;
+            remoteStreamId = null;
+            cancelAllPendingChunks();
             bridge.getWebView().setVisibility(View.VISIBLE);
             setKeepScreenOn(false);
             closeFds();
+            closeChunkReader();
             call.resolve();
         });
     }
@@ -1172,6 +1545,12 @@ public class TogetherLibVlcPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        remoteStreamId = null;
+        cancelAllPendingChunks();
+        if (loopbackServerSocket != null) {
+            try { loopbackServerSocket.close(); } catch (Exception ignored) {}
+            loopbackServerSocket = null;
+        }
         if (mediaPlayer != null) {
             if (mediaPlayer.getVLCVout().areViewsAttached()) {
                 mediaPlayer.getVLCVout().detachViews();
@@ -1184,6 +1563,9 @@ public class TogetherLibVlcPlugin extends Plugin {
             libVlc = null;
         }
         closeFds();
+        closeChunkReader();
+        chunkExecutor.shutdownNow();
+        httpExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 }
